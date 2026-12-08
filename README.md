@@ -74,7 +74,12 @@ Cron times are in **UTC**; Vietnam time is **UTC+7**.
 | 19:17 | `'17 12 * * *'` |
 | 21:17 | `'17 14 * * *'` |
 
-The bot picks the target day from the **actual** time it runs, so you only need to change the cron line:
+The workflow has several cron lines (05:17, 10:17 and 15:17 Vietnam time) because GitHub can start
+scheduled runs many hours late and the school portal is often down late at night. Whichever scheduled run
+first delivers a day's schedule with fresh data wins; later runs for the same day skip themselves, so you
+don't get duplicates. Manual runs (**Run workflow**) always send.
+
+The bot picks the target day from the **actual** time it runs, so you only need to change the cron lines:
 
 - From 12:00 noon Vietnam time onward → **tomorrow's** schedule
 - Before noon → **today's** schedule
@@ -136,7 +141,7 @@ docs/preview.png             The sample image above
 
 | Problem | Fix |
 |---|---|
-| `Read timed out` / `HTTP 502` when logging in | The portal is down (common late at night). Run it again during the day, or move the cron earlier. |
+| `Read timed out` / `HTTP 502` when logging in | The portal is down (common late at night). The bot retries 5 times, and the next cron line acts as a backup. Run it again during the day if needed. |
 | "Sai MSV hoặc mật khẩu" (wrong student ID or password) | Update the `PASS_TRUONG` secret. |
 | No message arrives at all | Check `TELE_CHAT_ID`, and make sure you have sent at least one message to the bot. |
 | Messages arrive hours late | That's GitHub Actions scheduling delay. Move the cron earlier. |

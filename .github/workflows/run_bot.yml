@@ -2,9 +2,13 @@ name: Telegram Schedule Bot
 
 on:
   schedule:
-   
-    # Tránh mốc tròn giờ vì GitHub hay trễ 10–30 phút lúc đó -> tin tới khoảng 6h.
-    - cron: '17 5 * * *'
+    # GitHub hay chạy lịch TRỄ rất lâu (có hôm 9–12 tiếng: đặt 12:17 mà 0:12 mới chạy),
+    # lúc khuya web trường hay lỗi 502/timeout. Nên đặt sớm + có mốc dự phòng.
+    # Lần nào báo được lịch bằng dữ liệu mới thì các lần sau tự bỏ qua (không gửi trùng).
+    # Giờ UTC; giờ VN = UTC + 7. Tránh mốc tròn giờ (GitHub đông, càng hay trễ).
+    - cron: '17 22 * * *'   # 05:17 VN -> báo lịch hôm nay
+    - cron: '17 3 * * *'    # 10:17 VN -> dự phòng (báo hôm nay nếu lần trên chưa báo)
+    - cron: '17 8 * * *'    # 15:17 VN -> báo trước lịch ngày mai
   workflow_dispatch:
     inputs:
       che_do:
@@ -24,7 +28,7 @@ permissions:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4

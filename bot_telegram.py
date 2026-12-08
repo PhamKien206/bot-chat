@@ -71,8 +71,8 @@ API_TONG_KET = f"{API}/api/studentsummarymark/getbystudent"                     
 OAUTH_CLIENT = {"client_id": "education_client", "client_secret": "password"}
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-TIMEOUT_API = 20            # giây
-MAX_RETRY_API = 3
+TIMEOUT_API = 30            # giây
+MAX_RETRY_API = 5           # web trường hay lỗi 502/timeout vài chục giây -> thử lại lâu hơn
 MAX_RETRY_TELEGRAM = 3
 LAN_THI = (1, 2, 3)         # lần 1 (thi chính), lần 2-3 (thi lại)
 # Học kỳ còn liên quan tới lịch thi: đã bắt đầu (hoặc bắt đầu trong 30 ngày tới)
@@ -282,7 +282,7 @@ class TluApi:
                 loi = e
             log(f"⚠️ API lỗi ({i}/{MAX_RETRY_API}): {ngan_gon(loi)}")
             if i < MAX_RETRY_API:
-                time.sleep(3 * i)
+                time.sleep(5 * i)      # 5, 10, 15, 20 giây
         raise RuntimeError(f"Không gọi được API web trường: {ngan_gon(loi)}")
 
     def dang_nhap(self):
@@ -1150,6 +1150,13 @@ def main(argv):
     state = doc_state()
     loi = []          # (mục, lỗi) để báo ở cuối
 
+    # Workflow có nhiều mốc cron (dự phòng khi GitHub chạy trễ / web trường lỗi).
+    # Lần chạy theo lịch nào đã báo xong ngày này bằng dữ liệu mới thì các lần sau bỏ qua.
+    da_bao_ngay = state.get("da_bao_ngay") if isinstance(state.get("da_bao_ngay"), list) else []
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and ngay.isoformat() in da_bao_ngay:
+        log(f"⏭️ Đã báo lịch {ngay:%d/%m} ở lần chạy trước, bỏ qua.")
+        return 0
+
     # ---- Đăng nhập + học kỳ hiện tại
     api = hk = None
     try:
@@ -1217,7 +1224,9 @@ def main(argv):
 
     # ---- 2. Lịch của ngày được báo (kèm môn thi ngày đó)
     if buoi is not None:
-        tg.tin(tin_hom_nay(buoi, thi or [], ngay, nhan) + ghi_chu)
+        if tg.tin(tin_hom_nay(buoi, thi or [], ngay, nhan) + ghi_chu) and buoi_moi:
+            # Chỉ đánh dấu khi có dữ liệu MỚI; dùng bản lưu thì lần chạy dự phòng sau vẫn thử lại.
+            state["da_bao_ngay"] = (da_bao_ngay + [ngay.isoformat()])[-7:]
 
     # ---- 3. Lịch thi mới / thay đổi / bị gỡ (so với lần đã báo trước)
     if thi_moi:
