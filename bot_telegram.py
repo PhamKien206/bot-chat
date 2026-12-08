@@ -273,6 +273,9 @@ class TluApi:
                 if r.status_code < 500:
                     return r
                 loi = f"HTTP {r.status_code}"
+                # Ghi thêm máy chủ nào trả lỗi + vài chữ đầu trang lỗi để dễ biết web trường sập hay chặn.
+                than = " ".join(r.text.split())[:150]
+                log(f"   ↳ {r.request.method} {url} | server={r.headers.get('Server', '?')} | {than}")
             except requests.exceptions.SSLError as e:
                 loi = e
                 if self._sua_ssl():
