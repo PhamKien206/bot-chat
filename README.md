@@ -74,7 +74,7 @@ Cron times are in **UTC**; Vietnam time is **UTC+7**.
 | 19:17 | `'17 12 * * *'` |
 | 21:17 | `'17 14 * * *'` |
 
-The workflow has several cron lines (05:17, 10:17 and 15:17 Vietnam time) because GitHub can start
+The workflow has two cron lines (07:47 Vietnam time, plus a 09:17 backup) because GitHub can start
 scheduled runs many hours late and the school portal is often down late at night. Whichever scheduled run
 first delivers a day's schedule with fresh data wins; later runs for the same day skip themselves, so you
 don't get duplicates. Manual runs (**Run workflow**) always send.

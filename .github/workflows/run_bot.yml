@@ -6,9 +6,8 @@ on:
     # lúc khuya web trường hay lỗi 502/timeout. Nên đặt sớm + có mốc dự phòng.
     # Lần nào báo được lịch bằng dữ liệu mới thì các lần sau tự bỏ qua (không gửi trùng).
     # Giờ UTC; giờ VN = UTC + 7. Tránh mốc tròn giờ (GitHub đông, càng hay trễ).
-    - cron: '17 22 * * *'   # 05:17 VN -> báo lịch hôm nay
-    - cron: '17 3 * * *'    # 10:17 VN -> dự phòng (báo hôm nay nếu lần trên chưa báo)
-    - cron: '17 8 * * *'    # 15:17 VN -> báo trước lịch ngày mai
+    - cron: '47 0 * * *'    # 07:47 VN -> báo lịch hôm nay (tin tới khoảng 8h)
+    - cron: '17 2 * * *'    # 09:17 VN -> dự phòng (chỉ gửi nếu lần trên chưa báo được)
   workflow_dispatch:
     inputs:
       che_do:
