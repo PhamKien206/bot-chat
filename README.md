@@ -32,11 +32,9 @@ tomorrow; when it runs in the morning, the target day is today.
 
 The bot only answers the chat in `TELE_CHAT_ID`, so nobody else who finds your bot can see your grades.
 
-The bot isn't running all the time, so the **Telegram Commands** workflow checks for new commands every 5 minutes
-(GitHub's minimum, and it often runs later than that). A reply can take 5 to 15 minutes. Telegram keeps
-unanswered messages for 24 hours, so a command you send while the bot is off still gets answered on the next run.
-For instant replies, run `python bot_telegram.py lenh` on a computer that stays on (and disable that workflow,
-because only one copy can listen at a time).
+Commands are answered within about **30 to 60 seconds**: Telegram sends each message to a small
+[Cloudflare Worker](worker/telegram_webhook.js) (free plan), which immediately starts the **Telegram Commands**
+workflow on GitHub Actions. See [Fast commands with a Cloudflare Worker](#fast-commands-with-a-cloudflare-worker).
 
 If the portal is down, the bot sends the schedule saved from the last successful run and says so
 in the message. Errors are reported to the same chat with a link to the run log.
@@ -162,3 +160,23 @@ docs/preview.png             The sample image above
 | No message arrives at all | Check `TELE_CHAT_ID`, and make sure you have sent at least one message to the bot. |
 | Messages arrive hours late | That's GitHub Actions scheduling delay. Move the cron earlier. |
 | `refusing to allow an OAuth App to ... update workflow` when pushing | Your GitHub CLI login is missing the `workflow` scope. Run `gh auth refresh -h github.com -s workflow`. |
+
+## Fast commands with a Cloudflare Worker
+
+1. Create a fine-grained GitHub token: **Only select repositories** → this repo, permission **Actions: Read and write**.
+2. In the [Cloudflare dashboard](https://dash.cloudflare.com/), create a Worker and replace its code with
+   [`worker/telegram_webhook.js`](worker/telegram_webhook.js).
+3. In the Worker's **Settings → Variables and Secrets**, add:
+
+   | Name | Type | Value |
+   |---|---|---|
+   | `TELE_BOT_TOKEN` | Secret | The bot token from BotFather |
+   | `GH_TOKEN` | Secret | The GitHub token from step 1 |
+   | `TELE_CHAT_ID` | Text | Your chat ID |
+   | `GH_REPO` | Text (optional) | `owner/repo` if this isn't `PhamKien206/bot-chat` |
+
+4. Open `https://<worker-name>.<account>.workers.dev/setup` once. It registers the webhook with Telegram.
+5. Send `/tracuudiem` to your bot. It replies "⏳" right away and sends your grades about a minute later.
+
+While the webhook is set, Telegram doesn't allow `getUpdates`, so `python bot_telegram.py lenh` won't work.
+To go back to polling, open `https://api.telegram.org/bot<TOKEN>/deleteWebhook`.

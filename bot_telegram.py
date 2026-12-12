@@ -9,8 +9,10 @@ Chạy bởi GitHub Actions mỗi ngày (xem .github/workflows/run_bot.yml):
     python bot_telegram.py tuan    Ép gửi bản thứ Hai (tổng quan tuần + nhắc học phí).
     python bot_telegram.py ngay    Ép gửi bản ngày thường.
     python bot_telegram.py lenh    Nghe lệnh Telegram (/tracuudiem: điểm từng môn + GPA) và trả lời.
-    python bot_telegram.py lenh 60 Trả lời các lệnh đang chờ, nghe thêm 60 giây rồi thoát
-                                   (GitHub Actions chạy cách này 5 phút/lần, xem tra_cuu_diem.yml).
+    python bot_telegram.py lenh 60 Trả lời các lệnh đang chờ, nghe thêm 60 giây rồi thoát.
+    python bot_telegram.py chay tracuudiem
+                                   Trả lời ngay 1 lệnh (Cloudflare Worker nhận lệnh qua webhook rồi
+                                   gọi workflow tra_cuu_diem.yml chạy cách này, xem worker/).
 Tham số thứ hai (tùy chọn) chọn NGÀY ĐƯỢC BÁO:
     auto (mặc định)   chạy từ 12h trưa trở đi -> báo lịch NGÀY MAI; chạy buổi sáng -> báo lịch HÔM NAY.
     homnay / ngaymai  ép báo hôm nay / ngày mai.
@@ -1297,9 +1299,28 @@ def chay_nghe_lenh(argv):
         return 0
 
 
+def chay_lenh_ngay(argv):
+    """
+    python bot_telegram.py chay tracuudiem
+    Trả lời NGAY một lệnh, không cần nghe getUpdates. Dùng khi Telegram gửi lệnh qua webhook
+    (Cloudflare Worker trong thư mục worker/) và Worker gọi workflow tra_cuu_diem.yml.
+    """
+    token, chat_id = os.environ.get("TELE_BOT_TOKEN"), os.environ.get("TELE_CHAT_ID")
+    msv, password = os.environ.get("MSV"), os.environ.get("PASS_TRUONG")
+    if not all((token, chat_id, msv, password)):
+        log("❌ Thiếu TELE_BOT_TOKEN, TELE_CHAT_ID, MSV hoặc PASS_TRUONG")
+        return 1
+    lenh = (argv[0] if argv else "").strip().lstrip("/").split("@")[0].lower()
+    xu_ly_lenh(Telegram(token, chat_id), lenh if lenh in MENU_LENH else "help", msv, password)
+    log("🏁 Xong!")
+    return 0
+
+
 def main(argv):
     if argv and argv[0] == "lenh":
         return chay_nghe_lenh(argv[1:])
+    if argv and argv[0] == "chay":
+        return chay_lenh_ngay(argv[1:])
     yeu_cau = argv[0] if argv else "auto"
     ngay_bao = argv[1] if len(argv) > 1 else "auto"
     # "ngay" = NGÀY ĐƯỢC BÁO: chạy buổi tối thì báo trước lịch ngày mai, chạy buổi sáng thì báo hôm nay.
