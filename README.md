@@ -92,6 +92,22 @@ Two things to keep in mind when choosing a time:
 - **The student portal stops responding late at night** (from around 1 AM). A run that lands then will
   fail to log in, and the bot falls back to the saved schedule.
 
+## Sending on time (cron-job.org)
+
+GitHub's own schedule can start runs hours late. To run on time, let a free external scheduler
+([cron-job.org](https://cron-job.org)) start the workflow through the GitHub API:
+
+1. Create a **fine-grained personal access token** (GitHub → Settings → Developer settings) with access
+   to this repository only and the permission **Actions: Read and write**.
+2. On cron-job.org create a job for each time you want (e.g. 07:45, 08:15, 08:45, 09:30, time zone
+   Asia/Ho_Chi_Minh):
+   - URL: `https://api.github.com/repos/<owner>/bot-chat/actions/workflows/run_bot.yml/dispatches`
+   - Method: `POST`
+   - Headers: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`
+   - Body: `{"ref":"main","inputs":{"che_do":"auto","tu_dong":"true"}}`
+3. Calls with `tu_dong` skip a day that has already been sent, so several retries in the morning
+   never send duplicates. The GitHub cron lines stay as a fallback.
+
 ## Manual runs
 
 Use **Actions → Telegram Schedule Bot → Run workflow** to choose:

@@ -1156,7 +1156,9 @@ def main(argv):
     # Workflow có nhiều mốc cron (dự phòng khi GitHub chạy trễ / web trường lỗi).
     # Lần chạy theo lịch nào đã báo xong ngày này bằng dữ liệu mới thì các lần sau bỏ qua.
     da_bao_ngay = state.get("da_bao_ngay") if isinstance(state.get("da_bao_ngay"), list) else []
-    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and ngay.isoformat() in da_bao_ngay:
+    # Lần chạy tự động = cron của GitHub, hoặc dịch vụ hẹn giờ ngoài gọi kèm tu_dong=true.
+    tu_dong = os.environ.get("GITHUB_EVENT_NAME") == "schedule" or os.environ.get("BOT_TU_DONG") == "1"
+    if tu_dong and ngay.isoformat() in da_bao_ngay:
         log(f"⏭️ Đã báo lịch {ngay:%d/%m} ở lần chạy trước, bỏ qua.")
         return 0
 
