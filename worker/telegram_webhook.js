@@ -1,7 +1,7 @@
 /**
  * Cloudflare Worker: nhận lệnh Telegram qua webhook và gọi GitHub Actions chạy NGAY.
  *
- *   Telegram ──webhook──▶ Worker ──workflow_dispatch──▶ tra_cuu_diem.yml ──▶ bot trả lời (≈30–60 giây)
+ *   Telegram ──webhook──▶ Worker ──workflow_dispatch──▶ tra_cuu_diem.yml / run_bot.yml ──▶ bot trả lời (≈30–60 giây)
  *
  * Biến của Worker (Settings → Variables and Secrets):
  *   TELE_BOT_TOKEN  (Secret)  token bot từ BotFather
@@ -16,16 +16,20 @@
 const REPO_MAC_DINH = "PhamKien206/bot-chat";
 const WORKFLOW = "tra_cuu_diem.yml";
 const LENH = {
+  lichhoc: "Gửi lại lịch học hôm nay (/lichhoc mai: ngày mai)",
   tracuudiem: "Xem điểm các môn và GPA",
   lichthi: "Xem lịch thi sắp tới",
   hocphi: "Xem học phí còn phải đóng",
   help: "Các lệnh của bot",
 };
-// Lệnh cần đăng nhập web trường -> chạy trên GitHub Actions (kèm tin báo đang làm).
+// Lệnh cần đăng nhập web trường -> chạy trên GitHub Actions (workflow, inputs, tin báo đang làm).
 const CHAY_GITHUB = {
-  tracuudiem: "⏳ Đang tra cứu điểm, khoảng 1 phút nữa có kết quả…",
-  lichthi: "⏳ Đang tra cứu lịch thi, khoảng 1 phút nữa có kết quả…",
-  hocphi: "⏳ Đang tra cứu học phí, khoảng 1 phút nữa có kết quả…",
+  // Chạy lại đúng tin buổi sáng (run_bot.yml lưu trạng thái nên không báo trùng lịch thi/học phí).
+  // "/lichhoc" = hôm nay, "/lichhoc mai" = ngày mai.
+  lichhoc: ["run_bot.yml", { che_do: "auto", tu_dong: "false", ngay_bao: "homnay" }, "⏳ Đang lấy lịch học, khoảng 1 phút nữa có kết quả…"],
+  tracuudiem: [WORKFLOW, { lenh: "tracuudiem" }, "⏳ Đang tra cứu điểm, khoảng 1 phút nữa có kết quả…"],
+  lichthi: [WORKFLOW, { lenh: "lichthi" }, "⏳ Đang tra cứu lịch thi, khoảng 1 phút nữa có kết quả…"],
+  hocphi: [WORKFLOW, { lenh: "hocphi" }, "⏳ Đang tra cứu học phí, khoảng 1 phút nữa có kết quả…"],
 };
 
 export default {
@@ -66,8 +70,9 @@ export default {
       if (String(msg.chat?.id) !== String(env.TELE_CHAT_ID)) return text("ok");
       const chu = (msg.text || "").trim();
       if (!chu.startsWith("/")) return text("ok");
-      const lenh = chu.split(/\s+/)[0].slice(1).split("@")[0].toLowerCase();
-      ctx.waitUntil(xuLy(env, lenh));
+      const [dau, them = ""] = chu.split(/\s+/);
+      const lenh = dau.slice(1).split("@")[0].toLowerCase();
+      ctx.waitUntil(xuLy(env, lenh, them.toLowerCase()));
       return text("ok"); // trả lời Telegram ngay, phần còn lại chạy nền
     }
 
@@ -75,7 +80,7 @@ export default {
   },
 };
 
-async function xuLy(env, lenh) {
+async function xuLy(env, lenh, them) {
   if (!CHAY_GITHUB[lenh]) {
     await telegram(env, "sendMessage", {
       chat_id: env.TELE_CHAT_ID,
@@ -83,8 +88,11 @@ async function xuLy(env, lenh) {
     });
     return;
   }
+  const [workflow, inputs_goc, dang_lam] = CHAY_GITHUB[lenh];
+  const inputs = { ...inputs_goc };
+  if (lenh === "lichhoc" && ["mai", "ngaymai"].includes(them)) inputs.ngay_bao = "ngaymai";
   const r = await fetch(
-    `https://api.github.com/repos/${env.GH_REPO || REPO_MAC_DINH}/actions/workflows/${WORKFLOW}/dispatches`,
+    `https://api.github.com/repos/${env.GH_REPO || REPO_MAC_DINH}/actions/workflows/${workflow}/dispatches`,
     {
       method: "POST",
       headers: {
@@ -94,11 +102,11 @@ async function xuLy(env, lenh) {
         "User-Agent": "bot-lich-hoc-worker",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ ref: "main", inputs: { lenh } }),
+      body: JSON.stringify({ ref: "main", inputs }),
     },
   );
   const tin = r.status === 204
-    ? CHAY_GITHUB[lenh]
+    ? dang_lam
     : `❌ Không gọi được GitHub (HTTP ${r.status}). Kiểm tra secret GH_TOKEN của Worker.\n${(await r.text()).slice(0, 200)}`;
   await telegram(env, "sendMessage", { chat_id: env.TELE_CHAT_ID, text: tin });
 }

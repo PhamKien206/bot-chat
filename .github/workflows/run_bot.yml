@@ -20,6 +20,11 @@ on:
         description: 'Lần gọi tự động từ dịch vụ hẹn giờ ngoài (cron-job.org): đã báo ngày này rồi thì bỏ qua'
         type: boolean
         default: false
+      ngay_bao:
+        description: 'auto = trước 12h trưa báo hôm nay, từ 12h báo ngày mai; homnay / ngaymai = ép ngày (lệnh /lichhoc dùng)'
+        type: choice
+        default: auto
+        options: [auto, homnay, ngaymai]
 
 # Không cho 2 lần chạy chồng nhau (vd: bấm tay đúng lúc cron chạy).
 concurrency:
@@ -61,7 +66,7 @@ jobs:
           MSV: ${{ secrets.MSV }}
           PASS_TRUONG: ${{ secrets.PASS_TRUONG }}
           BOT_TU_DONG: ${{ inputs.tu_dong && '1' || '' }}
-        run: python bot_telegram.py "${{ inputs.che_do || 'auto' }}"
+        run: python bot_telegram.py "${{ inputs.che_do || 'auto' }}" "${{ inputs.ngay_bao || 'auto' }}"
 
       - name: Lưu trạng thái
         if: always()
