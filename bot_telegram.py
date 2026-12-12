@@ -838,6 +838,166 @@ def ve_lich_tuan(buoi, ngay, nhan="hôm nay"):
 
 
 # =========================================================
+# ẢNH BẢNG ĐIỂM (lệnh /tracuudiem)
+# =========================================================
+
+MAU_DIEM_CHU = {"A": "#2b8a3e", "B": "#1971c2", "C": "#e67700", "D": "#d9480f", "F": "#e03131"}
+CAO_TOI_DA_TRANG = 3200     # px; dài hơn thì chia nhiều ảnh (Telegram giới hạn tỉ lệ ảnh 1:20)
+
+
+def _ten_mon_bang(m):
+    ten = m["mon"]
+    if m["lan_hoc"] and str(m["lan_hoc"]).isdigit() and int(m["lan_hoc"]) > 1:
+        ten += f" (học lại {m['lan_hoc']})"
+    elif m["lan_thi"] and str(m["lan_thi"]).isdigit() and int(m["lan_thi"]) > 1:
+        ten += f" (thi lại {m['lan_thi']})"
+    if not m["tinh_gpa"]:
+        ten += " *"
+    return ten
+
+
+def ve_bang_diem(diem, tong_ket=None):
+    """
+    Bảng điểm thành 1 hoặc vài ảnh PNG (list bytes). Đầu ảnh: GPA tích lũy, tín chỉ, môn nợ.
+    Mỗi học kỳ (mới nhất trước) là một bảng: STT, Môn, TC, QT, Thi, TK (hệ 10), Chữ, Hệ 4 + GPA kỳ.
+    Không có điểm nào -> [].
+    """
+    from PIL import Image, ImageDraw
+
+    if not diem:
+        return []
+    tong_ket = tong_ket or {}
+    gpa_tl, tc_tl = gpa_tich_luy(diem)
+    gpa_web, gpa_web10 = _so(tong_ket.get("mark4")), _so(tong_ket.get("mark"))
+    no = sorted({m["mon"] for m in diem if m["chu"] == "F"}
+                - {m["mon"] for m in diem if m["chu"] and m["chu"] != "F"})
+
+    LE = 24
+    # (tiêu đề, rộng, căn giữa?)
+    COT = [("STT", 56, True), ("Môn học", 430, False), ("TC", 56, True), ("QT", 76, True),
+           ("Thi", 76, True), ("TK", 76, True), ("Chữ", 70, True), ("Hệ 4", 76, True)]
+    rong_bang = sum(c[1] for c in COT)
+    rong = LE * 2 + rong_bang
+    C_DAU_HK, C_DAU_COT, C_DONG, C_DONG_MOT = 52, 40, 22, 40
+
+    NEN, NEN_LE, KE = "#ffffff", "#f7f9fc", "#e3e8ef"
+    CHU, CHU_MO, XANH, NEN_HK, NEN_COT = "#1f2933", "#6b7280", "#1a8fd1", "#e7f1fb", "#f1f3f5"
+    f_tieu_de, f_tom_tat, f_hk = _font(True, 28), _font(False, 19), _font(True, 19)
+    f_cot, f_mon, f_so = _font(True, 16), _font(False, 16), _font(False, 16)
+    f_chu = _font(True, 16)
+
+    nhap = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+
+    # --- phần đầu (chỉ ở ảnh đầu tiên)
+    dong_dau = []
+    if gpa_web is not None:
+        dong_dau.append(f"GPA tích lũy: {gpa_web:.2f}/4" + (f"  ·  hệ 10: {gpa_web10:.2f}" if gpa_web10 is not None else ""))
+    elif gpa_tl is not None:
+        dong_dau.append(f"GPA tích lũy: {gpa_tl:.2f}/4 (bot tự tính)")
+    if tc_tl:
+        dong_dau.append(f"Tín chỉ tích lũy: {tc_tl}")
+    dong_no = _xuong_dong(nhap, f"Còn nợ {len(no)} môn: " + ", ".join(no), f_tom_tat, rong_bang, 3) if no else []
+    cao_dau = LE + 44 + 30 * len(dong_dau) + 28 * len(dong_no) + 12
+
+    # --- các học kỳ: tính trước chiều cao để chia trang
+    theo_hk = {}
+    for m in diem:
+        theo_hk.setdefault((m["hk_thu_tu"], m["hk"]), []).append(m)
+    khoi = []           # (tiêu đề học kỳ, [(môn, [dòng tên])], chiều cao)
+    for (_, ten_hk), cac_mon in sorted(theo_hk.items(), key=lambda kv: kv[0][0], reverse=True):
+        g, tc = gpa(cac_mon)
+        tieu_de = ten_hk + (f"   —   GPA kỳ: {g:.2f}  ({tc} TC)" if g is not None else "   —   chưa có điểm tổng kết")
+        hang = [(m, _xuong_dong(nhap, _ten_mon_bang(m), f_mon, COT[1][1] - 16, 2))
+                for m in sorted(cac_mon, key=lambda m: m["mon"])]
+        cao = C_DAU_HK + C_DAU_COT + sum(max(C_DONG_MOT, 14 + C_DONG * len(d)) for _, d in hang) + 18
+        khoi.append((tieu_de, hang, cao))
+    co_sao = any(not m["tinh_gpa"] for m in diem)
+    cao_chu_thich = 34
+
+    trang, hien, cao_hien = [], [], cao_dau
+    for k in khoi:
+        if hien and cao_hien + k[2] + cao_chu_thich + LE > CAO_TOI_DA_TRANG:
+            trang.append(hien)
+            hien, cao_hien = [], LE
+        hien.append(k)
+        cao_hien += k[2]
+    trang.append(hien)
+
+    ket_qua = []
+    for so_trang, cac_khoi in enumerate(trang):
+        dau = so_trang == 0
+        cao = (cao_dau if dau else LE) + sum(k[2] for k in cac_khoi) + cao_chu_thich + LE
+        anh = Image.new("RGB", (rong, cao), NEN)
+        ve = ImageDraw.Draw(anh)
+        y = LE
+        if dau:
+            ve.text((LE, y), "Bảng điểm" + (f"  (trang 1/{len(trang)})" if len(trang) > 1 else ""),
+                    font=f_tieu_de, fill=CHU)
+            y += 44
+            for d in dong_dau:
+                ve.text((LE, y), d, font=_font(True, 19) if d.startswith("GPA") else f_tom_tat,
+                        fill=XANH if d.startswith("GPA") else CHU)
+                y += 30
+            for d in dong_no:
+                ve.text((LE, y), d, font=f_tom_tat, fill=MAU_DIEM_CHU["F"])
+                y += 28
+            y += 12
+        else:
+            ve.text((LE, y - 6), f"Bảng điểm (trang {so_trang + 1}/{len(trang)})", font=f_cot, fill=CHU_MO)
+            y += 14
+
+        for tieu_de, hang, _ in cac_khoi:
+            # dải tên học kỳ + GPA kỳ
+            ve.rectangle((LE, y, LE + rong_bang, y + C_DAU_HK - 8), fill=NEN_HK)
+            ve.text((LE + 12, y + 12), tieu_de, font=f_hk, fill=CHU)
+            y += C_DAU_HK - 8
+            # hàng tiêu đề cột
+            ve.rectangle((LE, y, LE + rong_bang, y + C_DAU_COT), fill=NEN_COT)
+            x = LE
+            for ten, w, giua in COT:
+                tx = x + (w - ve.textlength(ten, font=f_cot)) / 2 if giua else x + 10
+                ve.text((tx, y + 11), ten, font=f_cot, fill=CHU)
+                x += w
+            y += C_DAU_COT
+            for i, (m, dong_ten) in enumerate(hang):
+                c = max(C_DONG_MOT, 14 + C_DONG * len(dong_ten))
+                if i % 2:
+                    ve.rectangle((LE, y, LE + rong_bang, y + c), fill=NEN_LE)
+                mo = not m["tinh_gpa"]
+                gia_tri = [str(i + 1), None, str(m["tc"]), _d10(m["qt"]), _d10(m["thi"]),
+                           _d10(m["tk"]) if m["chu"] else "–", m["chu"] or "–",
+                           f"{m['he4']:.1f}" if m["he4"] is not None else "–"]
+                x = LE
+                for j, ((_, w, giua), gt) in enumerate(zip(COT, gia_tri)):
+                    if j == 1:
+                        yy = y + (c - C_DONG * len(dong_ten)) / 2
+                        for d in dong_ten:
+                            ve.text((x + 10, yy), d, font=f_mon, fill=CHU_MO if mo else CHU)
+                            yy += C_DONG
+                    else:
+                        font = f_chu if j in (5, 6) else f_so
+                        mau = CHU_MO if mo else CHU
+                        if j == 6 and m["chu"]:
+                            mau = MAU_DIEM_CHU.get(m["chu"][0], CHU)
+                        tx = x + (w - ve.textlength(gt, font=font)) / 2 if giua else x + 10
+                        ve.text((tx, y + (c - 18) / 2), gt, font=font, fill=mau)
+                    x += w
+                y += c
+                ve.line((LE, y, LE + rong_bang, y), fill=KE, width=1)
+            ve.rectangle((LE, y - sum(max(C_DONG_MOT, 14 + C_DONG * len(d)) for _, d in hang) - C_DAU_COT,
+                          LE + rong_bang, y), outline=KE, width=1)
+            y += 18
+
+        ve.text((LE, y + 4), ("* Không tính vào GPA (GDTC, GDQP…).  " if co_sao else "")
+                + "QT: điểm quá trình · TK: tổng kết hệ 10", font=f_cot, fill=CHU_MO)
+
+        buf = io.BytesIO()
+        anh.save(buf, "PNG")
+        ket_qua.append(buf.getvalue())
+    return ket_qua
+
+
+# =========================================================
 # LẤY DỮ LIỆU
 # =========================================================
 
@@ -999,9 +1159,9 @@ class Telegram:
     def tin(self, text):
         return self._goi("sendMessage", {"text": text[:4096]})
 
-    def anh(self, png, chu_thich=""):
+    def anh(self, png, chu_thich="", ten_file="lich_tuan.png"):
         return self._goi("sendPhoto", {"caption": chu_thich[:1024]},
-                         files={"photo": ("lich_tuan.png", png, "image/png")})
+                         files={"photo": (ten_file, png, "image/png")})
 
     def _an_token(self, loi):
         """Thông báo lỗi của requests có cả URL (chứa token bot): che đi trước khi in log."""
@@ -1056,8 +1216,22 @@ def tra_cuu_diem(tg, msv, password):
     except Exception as e:
         tg.tin(f"❌ Không tra cứu được điểm (web trường đang lỗi?): {ngan_gon(e)}")
         return
-    for tin in tin_diem(diem, tong_ket):
-        tg.tin(tin)
+    try:
+        anh = ve_bang_diem(diem, tong_ket)
+    except Exception as e:                      # vẽ lỗi thì vẫn gửi bản chữ như cũ
+        log(f"⚠️ Không vẽ được bảng điểm, gửi dạng chữ: {ngan_gon(e)}")
+        anh = []
+    if not anh:
+        for tin in tin_diem(diem, tong_ket):
+            tg.tin(tin)
+        return
+    tom_tat = tin_diem(diem, tong_ket)[0].split("\n\n")[0]    # phần tổng quan GPA
+    for i, png in enumerate(anh):
+        chu_thich = tom_tat if i == 0 else f"Bảng điểm (tiếp {i + 1}/{len(anh)})"
+        if not tg.anh(png, chu_thich, ten_file="bang_diem.png"):
+            for tin in tin_diem(diem, tong_ket):           # gửi ảnh lỗi -> gửi chữ
+                tg.tin(tin)
+            return
 
 
 def xu_ly_lenh(tg, lenh, msv, password):
