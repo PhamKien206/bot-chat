@@ -17,7 +17,15 @@ const REPO_MAC_DINH = "PhamKien206/bot-chat";
 const WORKFLOW = "tra_cuu_diem.yml";
 const LENH = {
   tracuudiem: "Xem điểm các môn và GPA",
+  lichthi: "Xem lịch thi sắp tới",
+  hocphi: "Xem học phí còn phải đóng",
   help: "Các lệnh của bot",
+};
+// Lệnh cần đăng nhập web trường -> chạy trên GitHub Actions (kèm tin báo đang làm).
+const CHAY_GITHUB = {
+  tracuudiem: "⏳ Đang tra cứu điểm, khoảng 1 phút nữa có kết quả…",
+  lichthi: "⏳ Đang tra cứu lịch thi, khoảng 1 phút nữa có kết quả…",
+  hocphi: "⏳ Đang tra cứu học phí, khoảng 1 phút nữa có kết quả…",
 };
 
 export default {
@@ -68,7 +76,7 @@ export default {
 };
 
 async function xuLy(env, lenh) {
-  if (lenh !== "tracuudiem") {
+  if (!CHAY_GITHUB[lenh]) {
     await telegram(env, "sendMessage", {
       chat_id: env.TELE_CHAT_ID,
       text: "🤖 Các lệnh:\n" + Object.entries(LENH).map(([k, v]) => `/${k} - ${v}`).join("\n"),
@@ -90,7 +98,7 @@ async function xuLy(env, lenh) {
     },
   );
   const tin = r.status === 204
-    ? "⏳ Đang tra cứu điểm, khoảng 1 phút nữa có kết quả…"
+    ? CHAY_GITHUB[lenh]
     : `❌ Không gọi được GitHub (HTTP ${r.status}). Kiểm tra secret GH_TOKEN của Worker.\n${(await r.text()).slice(0, 200)}`;
   await telegram(env, "sendMessage", { chat_id: env.TELE_CHAT_ID, text: tin });
 }
