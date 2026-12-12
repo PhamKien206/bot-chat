@@ -1,14 +1,21 @@
 name: Telegram Commands (/tracuudiem)
 
-# Bot không chạy liên tục nên kiểm tra lệnh mới theo lịch.
-# 5 phút là mức nhỏ nhất GitHub cho phép (thực tế hay trễ hơn 5–15 phút).
-# Telegram giữ tin chưa xử lý 24 giờ nên lệnh gõ lúc nào cũng sẽ được trả lời ở lần chạy kế tiếp.
+# Telegram gửi lệnh tới Cloudflare Worker (thư mục worker/) qua webhook,
+# Worker gọi workflow này NGAY (workflow_dispatch) nên bot trả lời sau khoảng 30–60 giây.
+#
+# Không còn lịch 5 phút/lần: khi đã đặt webhook thì Telegram không cho dùng getUpdates nữa.
+# Muốn quay lại cách cũ (không dùng Worker): mở
+#   https://api.telegram.org/bot<TOKEN>/deleteWebhook
+# rồi thêm lại `schedule: - cron: '*/5 * * * *'` và đổi lệnh chạy thành `python bot_telegram.py lenh 60`.
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      lenh:
+        description: 'Lệnh cần trả lời (vd: tracuudiem)'
+        type: string
+        default: tracuudiem
 
-# Chỉ 1 bản nghe lệnh tại một thời điểm (2 bản cùng gọi getUpdates thì Telegram báo lỗi 409).
+# Mỗi lúc chỉ 1 lần tra cứu (bấm lệnh nhiều lần liên tiếp thì chạy lần lượt).
 concurrency:
   group: telegram-lenh
   cancel-in-progress: false
@@ -47,5 +54,5 @@ jobs:
           TELE_CHAT_ID: ${{ secrets.TELE_CHAT_ID }}
           MSV: ${{ secrets.MSV }}
           PASS_TRUONG: ${{ secrets.PASS_TRUONG }}
-        # Trả lời các lệnh đang chờ, nghe thêm 60 giây rồi thoát.
-        run: python bot_telegram.py lenh 60
+          LENH: ${{ inputs.lenh }}
+        run: python bot_telegram.py chay "$LENH"
