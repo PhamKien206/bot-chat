@@ -8,11 +8,6 @@ Worker), so you don't need a server.
 The bot calls the portal's JSON API directly (the same requests the website makes). It doesn't need a
 browser, and a run takes a few seconds.
 
-<p>
-  <img src="docs/preview.png" alt="Weekly timetable image" width="49%">
-  <img src="docs/grades-preview.png" alt="Grade table image (sample data)" width="49%">
-</p>
-
 ## Features
 
 ### Morning message
@@ -30,7 +25,8 @@ Every morning the bot sends the schedule for **today**. If it runs from 12:00 no
 | 💰 **Tuition still owed** | When the amount changes, plus a reminder every Monday while you still owe money |
 
 If the portal is down, the bot sends the schedule saved from the last successful run and says so in
-the message. Errors are reported to the same chat with a link to the run log.
+the message, and the backup time tries again later. Errors are reported to the same chat with a link to
+the run log. When the portal works again, send `/lichhoc` to get the fresh schedule right away.
 
 ### Commands
 
@@ -39,6 +35,7 @@ later.
 
 | Command | Reply |
 |---|---|
+| `/lichhoc` | Sends the morning message again, for **today**, with fresh data from the portal: the weekly timetable image, today's schedule and any new exams or tuition changes. `/lichhoc mai` sends **tomorrow's**. Useful when the morning run hit a portal outage. It always sends, even if today was already sent, and it saves the state like the morning run, so the backup time won't send again and exam or tuition alerts aren't repeated |
 | `/tracuudiem` | A **grade table image**: cumulative GPA (4-point and 10-point), credits earned and failed courses still owed, then one table per semester (newest first) with the semester GPA and each course's credits, coursework (QT), exam (Thi), final mark, letter grade and 4-point grade. Long lists are split into several images. GDTC and GDQP courses are greyed out because they don't count towards GPA |
 | `/lichthi` | Every exam not yet taken, including ones with no date yet: date, time, room and candidate number |
 | `/hocphi` | Tuition: total, paid, amount still owed and each unpaid item |
@@ -53,7 +50,9 @@ The bot only answers the chat in `TELE_CHAT_ID`, so nobody else who finds your b
                                          ▲
  GitHub cron (07:47, 09:17, 11:17) ──────┘   backup if cron-job.org fails
 
- You type /tracuudiem ──▶ Telegram ──webhook──▶ Cloudflare Worker ──▶ GitHub Actions: tra_cuu_diem.yml ──▶ reply
+ You type a command ──▶ Telegram ──webhook──▶ Cloudflare Worker ──▶ GitHub Actions ──▶ reply
+                                                                      /lichhoc: run_bot.yml
+                                                                      others:   tra_cuu_diem.yml
 ```
 
 - **Morning message**: [cron-job.org](https://cron-job.org) starts the workflow at exact times, because
@@ -61,7 +60,7 @@ The bot only answers the chat in `TELE_CHAT_ID`, so nobody else who finds your b
   day that gets fresh data sends the message; later runs that day skip themselves, so you never get
   duplicates.
 - **Commands**: Telegram sends each message straight to a small [Cloudflare Worker](worker/telegram_webhook.js),
-  which starts the command workflow immediately.
+  which starts the right workflow immediately. `/lichhoc` runs the morning message workflow itself.
 
 ## Setup
 
@@ -151,6 +150,7 @@ The bot picks the target day from the time it actually runs: before 12:00 noon �
 |---|---|
 | `che_do` (mode) | `auto`: Monday extras only on Mondays · `tuan`: force the Monday version · `ngay`: force the normal-day version |
 | `tu_dong` | Leave off. When on, the run skips a day that was already sent (used by cron-job.org) |
+| `ngay_bao` (target day) | `auto`: today before 12:00 noon, tomorrow from noon · `homnay`: today · `ngaymai`: tomorrow |
 
 **Actions → Telegram Commands → Run workflow** answers one command (`tracuudiem`, `lichthi` or `hocphi`)
 without going through Telegram.
@@ -162,7 +162,7 @@ pip install -r requirements.txt
 export TELE_BOT_TOKEN=... TELE_CHAT_ID=... MSV=... PASS_TRUONG=...
 python bot_telegram.py                  # morning message, auto mode and target day
 python bot_telegram.py ngay ngaymai     # normal-day version, tomorrow's schedule
-python bot_telegram.py chay tracuudiem  # answer one command now (also lichthi, hocphi)
+python bot_telegram.py chay tracuudiem  # answer one command now (also lichthi, hocphi, lichhoc)
 ```
 
 `python bot_telegram.py lenh` listens for commands itself (long polling) instead of using the Worker.
@@ -178,11 +178,10 @@ Optional environment variables:
 
 ```
 bot_telegram.py                     The bot: portal API client, messages, timetable and grade images, Telegram sender
-worker/telegram_webhook.js          Cloudflare Worker: receives Telegram commands and starts tra_cuu_diem.yml
-.github/workflows/run_bot.yml       Morning message (cron-job.org, GitHub cron backup, manual runs)
-.github/workflows/tra_cuu_diem.yml  Answers one command (started by the Worker)
+worker/telegram_webhook.js          Cloudflare Worker: receives Telegram commands and starts the right workflow
+.github/workflows/run_bot.yml       Morning message (cron-job.org, GitHub cron backup, /lichhoc, manual runs)
+.github/workflows/tra_cuu_diem.yml  Answers /tracuudiem, /lichthi and /hocphi (started by the Worker)
 fonts/                              DejaVu Sans, so Vietnamese text renders correctly in the images
-docs/                               The preview images above (the grade table uses sample data)
 ```
 
 - **State between runs**: the last saved schedule, exams already reported, the last tuition amount and
@@ -203,7 +202,7 @@ docs/                               The preview images above (the grade table us
 |---|---|
 | `Read timed out` / `HTTP 502` when logging in | The portal is down (common at night and early morning). The bot retries 5 times, and the backup time runs again later. |
 | "Sai MSV hoặc mật khẩu" (wrong student ID or password) | Update the `PASS_TRUONG` secret. |
-| No morning message | Check the job's **History** on cron-job.org: 204 is OK; 401 or 404 means the GitHub token is wrong, expired or missing **Actions: Read and write**. Then check the **Actions** tab. |
+| No morning message, or it says the portal is down | Wait until the portal works again, then send `/lichhoc`. If nothing arrives at all, check the job's **History** on cron-job.org: 204 is OK; 401 or 404 means the GitHub token is wrong, expired or missing **Actions: Read and write**. Then check the **Actions** tab. |
 | Commands get no reply at all | Open the Worker's `/setup` page again. Check that `TELE_BOT_TOKEN` and `TELE_CHAT_ID` in the Worker match the GitHub secrets. |
 | "❌ Không gọi được GitHub (HTTP 401/404)" | The Worker's `GH_TOKEN` is wrong or expired. Make a new token and update it in the Worker (and on cron-job.org). |
 | "⏳" arrives but no result | Look at the latest **Telegram Commands** run in the **Actions** tab. |

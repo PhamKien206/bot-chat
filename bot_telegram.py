@@ -1202,6 +1202,7 @@ class Telegram:
 # =========================================================
 
 MENU_LENH = {
+    "lichhoc": "Gửi lại lịch học hôm nay (/lichhoc mai: ngày mai)",
     "tracuudiem": "Xem điểm các môn và GPA",
     "lichthi": "Xem lịch thi sắp tới",
     "hocphi": "Xem học phí còn phải đóng",
@@ -1299,6 +1300,10 @@ def xu_ly_lenh(tg, lenh, msv, password):
         tra_cuu_lich_thi(tg, msv, password)
     elif lenh == "hocphi":
         tra_cuu_hoc_phi(tg, msv, password)
+    elif lenh == "lichhoc":
+        # Chạy đúng như tin buổi sáng (gửi cả khi hôm nay đã báo). Worker thì gọi thẳng run_bot.yml
+        # để trạng thái (lịch thi đã báo, ngày đã báo...) được lưu lại.
+        main(["auto", "homnay"])
     else:   # /start, /help và lệnh lạ
         tg.tin("🤖 Các lệnh:\n" + "\n".join(f"/{k} - {v}" for k, v in MENU_LENH.items()))
 
