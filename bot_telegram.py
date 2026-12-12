@@ -8,7 +8,8 @@ Chạy bởi GitHub Actions mỗi ngày (xem .github/workflows/run_bot.yml):
     python bot_telegram.py         Tự chọn: thứ Hai gửi thêm tổng quan cả tuần.
     python bot_telegram.py tuan    Ép gửi bản thứ Hai (tổng quan tuần + nhắc học phí).
     python bot_telegram.py ngay    Ép gửi bản ngày thường.
-    python bot_telegram.py lenh    Nghe lệnh Telegram (/tracuudiem: điểm từng môn + GPA) và trả lời.
+    python bot_telegram.py lenh    Nghe lệnh Telegram và trả lời (/tracuudiem: điểm + GPA,
+                                   /lichthi: lịch thi sắp tới, /hocphi: học phí còn phải đóng).
     python bot_telegram.py lenh 60 Trả lời các lệnh đang chờ, nghe thêm 60 giây rồi thoát.
     python bot_telegram.py chay tracuudiem
                                    Trả lời ngay 1 lệnh (Cloudflare Worker nhận lệnh qua webhook rồi
@@ -1202,6 +1203,8 @@ class Telegram:
 
 MENU_LENH = {
     "tracuudiem": "Xem điểm các môn và GPA",
+    "lichthi": "Xem lịch thi sắp tới",
+    "hocphi": "Xem học phí còn phải đóng",
     "help": "Các lệnh của bot",
 }
 CHO_TOI_DA = 50             # giây cho mỗi lần long polling
@@ -1236,10 +1239,66 @@ def tra_cuu_diem(tg, msv, password):
             return
 
 
+def _dang_nhap_lenh(tg, msv, password, viec):
+    """Đăng nhập cho một lệnh. Lỗi thì nhắn lý do và trả None."""
+    try:
+        api = TluApi(msv, password)
+        api.dang_nhap()
+        return api
+    except LoiDangNhap as e:
+        tg.tin(f"❌ {e} Hãy cập nhật secret PASS_TRUONG.")
+    except Exception as e:
+        tg.tin(f"❌ Không {viec} được (web trường đang lỗi?): {ngan_gon(e)}")
+    return None
+
+
+def tin_lich_thi_lenh(thi, ngay):
+    """Trả lời /lichthi: mọi môn chưa thi (kể cả môn chưa rõ ngày), sớm nhất trước."""
+    sap_toi = [t for t in thi if con_lien_quan(t, ngay)]
+    if not sap_toi:
+        return "📝 Chưa có lịch thi nào sắp tới trên web trường."
+    return f"📝 LỊCH THI SẮP TỚI ({len(sap_toi)} môn)\n\n" + "\n\n".join(dong_thi(t) for t in sap_toi)
+
+
+def tra_cuu_lich_thi(tg, msv, password):
+    api = _dang_nhap_lenh(tg, msv, password, "tra cứu lịch thi")
+    if api is None:
+        return
+    try:
+        hk = api.get(API_HOC_KY)
+        # state chỉ để dùng lại kết quả đã lưu khi 1 đợt thi lỗi; lệnh không ghi state.
+        thi, _, so_loi = lay_lich_thi(api, hk, hom_nay(), doc_state())
+    except Exception as e:
+        tg.tin(f"❌ Không tra cứu được lịch thi (web trường đang lỗi?): {ngan_gon(e)}")
+        return
+    ghi_chu = f"\n\n⚠️ {so_loi} đợt thi không tải được, có thể còn thiếu môn." if so_loi else ""
+    for tin in chia_tin([tin_lich_thi_lenh(thi, hom_nay()) + ghi_chu]):
+        tg.tin(tin)
+
+
+def tra_cuu_hoc_phi(tg, msv, password):
+    api = _dang_nhap_lenh(tg, msv, password, "tra cứu học phí")
+    if api is None:
+        return
+    try:
+        hp = lay_hoc_phi(api)
+    except Exception as e:
+        tg.tin(f"❌ Không tra cứu được học phí (web trường đang lỗi?): {ngan_gon(e)}")
+        return
+    if hp["con_no"] > 0:
+        tg.tin(tin_hoc_phi(hp, "💰 HỌC PHÍ"))
+    else:
+        tg.tin(f"💰 HỌC PHÍ\n✅ Đã đóng đủ. Phải đóng: {tien(hp['phai_dong'])}đ · Đã đóng: {tien(hp['da_dong'])}đ")
+
+
 def xu_ly_lenh(tg, lenh, msv, password):
     log(f"📩 Lệnh /{lenh}")
     if lenh == "tracuudiem":
         tra_cuu_diem(tg, msv, password)
+    elif lenh == "lichthi":
+        tra_cuu_lich_thi(tg, msv, password)
+    elif lenh == "hocphi":
+        tra_cuu_hoc_phi(tg, msv, password)
     else:   # /start, /help và lệnh lạ
         tg.tin("🤖 Các lệnh:\n" + "\n".join(f"/{k} - {v}" for k, v in MENU_LENH.items()))
 
