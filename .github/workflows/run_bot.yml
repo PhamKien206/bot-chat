@@ -8,6 +8,7 @@ on:
     # Giờ UTC; giờ VN = UTC + 7. Tránh mốc tròn giờ (GitHub đông, càng hay trễ).
     - cron: '47 0 * * *'    # 07:47 VN -> báo lịch hôm nay (tin tới khoảng 8h)
     - cron: '17 2 * * *'    # 09:17 VN -> dự phòng (chỉ gửi nếu lần trên chưa báo được)
+    - cron: '17 4 * * *'    # 11:17 VN -> dự phòng lần 2
   workflow_dispatch:
     inputs:
       che_do:
