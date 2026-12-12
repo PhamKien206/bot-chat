@@ -27,7 +27,7 @@ tomorrow; when it runs in the morning, the target day is today.
 
 | Command | Reply |
 |---|---|
-| `/tracuudiem` | Cumulative GPA (4-point scale, from the portal; the bot calculates it itself if the portal doesn't return it), credits earned, failed courses still owed, and every semester's GPA with each course's coursework (QT), exam (Thi) and final mark, newest semester first |
+| `/tracuudiem` | Cumulative GPA (4-point scale, from the portal; the bot calculates it itself if the portal doesn't return it), credits earned, failed courses still owed, and every semester's GPA with each course's coursework (QT), exam (Thi) and final mark, newest semester first. Sent as a **grade table image**: one table per semester with the columns No., Course, Credits, QT, Thi, Final (10-point), Letter and 4-point, split into several images if the list is long. Falls back to text if the image can't be drawn |
 | `/help` | The list of commands |
 
 The bot only answers the chat in `TELE_CHAT_ID`, so nobody else who finds your bot can see your grades.
