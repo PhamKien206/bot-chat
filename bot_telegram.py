@@ -523,6 +523,10 @@ class TluApi:
                 log(f"DIAG {ten} script {sc}")
 
         cau_truc("dashboard", r.text)
+        for m in re.finditer(r"PortalSession", r.text):
+            doan = r.text[max(0, m.start() - 1200): m.end() + 600]
+            doan = re.sub(r"\d{5,}", "#####", " ".join(doan.split()))
+            log(f"DIAG portal: {doan}")
         self._dashboard_html = r.text
         raise RuntimeError("Chế độ chẩn đoán sau đăng nhập: dừng.")
 
