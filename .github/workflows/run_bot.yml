@@ -85,6 +85,15 @@ jobs:
           TLU_CHAN_DOAN: ${{ inputs.chan_doan || '0' }}
         run: python bot_telegram.py "${{ inputs.che_do || 'auto' }}" "${{ inputs.ngay_bao || 'auto' }}"
 
+      - name: Tải dữ liệu chẩn đoán (đã mã hoá)
+        if: always() && inputs.chan_doan == '2'
+        uses: actions/upload-artifact@v4
+        with:
+          name: chan-doan
+          path: .diag/trang.bin
+          retention-days: 1
+          if-no-files-found: ignore
+
       - name: Lưu trạng thái
         if: always()
         uses: actions/cache/save@v4

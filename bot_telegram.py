@@ -542,34 +542,41 @@ class TluApi:
         log(f"✅ [login mới] Đăng nhập OK ({cach}).")
 
     def _chan_doan_sau_dang_nhap(self, r):
-        """Chỉ in CẤU TRÚC (đường dẫn, tên lệnh AJAX), KHÔNG in chữ trên trang: log Actions là công khai."""
-        log(f"DIAG POST {r.status_code} url={r.url} len={len(r.text)}")
-        log(f"DIAG tên cookie: {sorted(c.name for c in self.s.cookies)}")
+        """Tải các trang cần thiết, MÃ HOÁ (RSA-OAEP + AES-GCM, khoá công khai diag_pubkey.pem) rồi ghi
+        ra .diag/trang.bin để workflow tải lên artifact. Log Actions công khai không chứa dữ liệu nào."""
+        import zipfile
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding as apad
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        def cau_truc(ten, html):
-            for l in sorted(set(re.findall(r'href=["\']([^"\'#][^"\']*)["\']', html))):
-                if not re.search(r"\.(css|png|jpg|ico|svg|woff)|^javascript", l, re.I):
-                    log(f"DIAG {ten} href {l}")
-            for u in sorted(set(re.findall(r'url\s*:\s*["\']([^"\']+)["\']', html))):
-                log(f"DIAG {ten} ajax {u}")
-            for u in sorted(set(re.findall(r'["\'](/[A-Za-z]+/[A-Za-z_]+)["\']', html))):
-                log(f"DIAG {ten} path {u}")
-            for u in sorted(set(re.findall(r'https?://[a-z0-9.]*tlu\.edu\.vn[^"\'\s<)]*', html))):
-                log(f"DIAG {ten} tlu-url {u[:120]}")
-            for sc in sorted(set(re.findall(r'<script[^>]*src=["\']([^"\']+)', html, re.I))):
-                log(f"DIAG {ten} script {sc}")
-
-        cau_truc("dashboard", r.text)
-        for m in re.finditer(r'<a[^>]*href=["\']([^"\']+)["\'][^>]*>((?:(?!</a>).){0,300})</a>', r.text, re.S | re.I):
-            chu = " ".join(re.sub(r"<[^>]+>", " ", m.group(2)).split())
-            if re.search(r"ng n|Phi.u thu|Thanh to|thi|Lịch", chu, re.I):
-                log(f"DIAG menu: {chu[:40]} -> {m.group(1)[:150]}")
-        rr = self._goi("GET", LOGIN_NEW_URL + "/lich-theo-tuan.html?pLoaiLich=1")
-        for ten in ("GetDanhSachLichTheoTuan", "GetDsCamThi"):
-            for m in re.finditer(ten, rr.text):
-                doan = re.sub(r"\d{6,}", "#####", " ".join(rr.text[max(0, m.start() - 900): m.end() + 900].split()))
-                log(f"DIAG js {ten}: {doan}")
-                break
+        ngay_ms = str(int(time.time() * 1000))
+        trang = {"dashboard.html": r.text}
+        for ten, method, duong, data in (
+            ("lich_tuan_page.html", "GET", "/lich-theo-tuan.html?pLoaiLich=1", None),
+            ("lich_1.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan", {"pNgayHienTai": ngay_ms, "pLoaiLich": "1"}),
+            ("lich_2.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan", {"pNgayHienTai": ngay_ms, "pLoaiLich": "2"}),
+            ("camthi_1.html", "POST", "/SinhVien/GetDsCamThi", {"pNgayHienTai": ngay_ms, "pLoaiLich": "1"}),
+            ("ket_qua.html", "GET", "/ket-qua-hoc-tap.html", None),
+        ):
+            try:
+                rr = self._goi(method, LOGIN_NEW_URL + duong, data=data,
+                               headers={"X-Requested-With": "XMLHttpRequest", "Accept": "*/*"} if data else None)
+                trang[ten] = f"<!-- {rr.status_code} {rr.url} -->\n" + rr.text
+            except Exception as e:
+                trang[ten] = f"LỖI {e}"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for ten, noi_dung in trang.items():
+                z.writestr(ten, noi_dung)
+        khoa_pub = serialization.load_pem_public_key(
+            (Path(__file__).resolve().parent / "diag_pubkey.pem").read_bytes())
+        k = AESGCM.generate_key(bit_length=256)
+        nonce = _secrets.token_bytes(12)
+        ek = khoa_pub.encrypt(k, apad.OAEP(mgf=apad.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+        out = Path(".diag"); out.mkdir(exist_ok=True)
+        (out / "trang.bin").write_bytes(len(ek).to_bytes(2, "big") + ek + nonce
+                                        + AESGCM(k).encrypt(nonce, buf.getvalue(), None))
+        log(f"DIAG đã mã hoá {len(trang)} trang vào .diag/trang.bin")
         raise RuntimeError("Chế độ chẩn đoán sau đăng nhập: dừng.")
 
     def _kiem_tra_phien(self):
