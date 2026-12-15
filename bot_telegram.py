@@ -505,40 +505,25 @@ class TluApi:
         log(f"✅ [login mới] Đăng nhập OK ({cach}).")
 
     def _chan_doan_sau_dang_nhap(self, r):
-        """In cấu trúc trang sau đăng nhập (đường dẫn, menu, script) rồi dừng."""
-        log(f"DIAG POST {r.status_code} url={r.url} type={r.headers.get('Content-Type')} len={len(r.text)}")
-        def chu(html):
-            html = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
-            return [" ".join(t.split()) for t in re.split(r"<[^>]+>", html) if t.strip()]
-        truoc = set(chu(getattr(self, "_html_trang_dang_nhap", "")))
-        sau = chu(r.text)
-        for f in re.findall(r"<form[^>]*>", getattr(self, "_html_trang_dang_nhap", ""), re.I):
-            log(f"DIAG form: {f}")
+        """Chỉ in CẤU TRÚC (đường dẫn, tên lệnh AJAX), KHÔNG in chữ trên trang: log Actions là công khai."""
+        log(f"DIAG POST {r.status_code} url={r.url} len={len(r.text)}")
         log(f"DIAG tên cookie: {sorted(c.name for c in self.s.cookies)}")
-        log(f"DIAG POST giống trang GET: {r.text == getattr(self, '_html_trang_dang_nhap', None)}")
-        for t in sau:
-            if t not in truoc:
-                log(f"DIAG chữ mới: {t[:200]}")
-        for m in re.finditer(r'class="[^"]*(validation|error|alert|warning|msg)[^"]*"[^>]*>([^<]*)', r.text, re.I):
-            if m.group(2).strip():
-                log(f"DIAG thông báo: {' '.join(m.group(2).split())[:200]}")
-        for duong in ("/", "/sinh-vien.html", "/SinhVien"):
-            try:
-                rr = self._goi("GET", LOGIN_NEW_URL + duong)
-            except Exception as e:
-                log(f"DIAG GET {duong} lỗi {ngan_gon(e)}")
-                continue
-            log(f"DIAG GET {duong} -> {rr.status_code} url={rr.url} len={len(rr.text)}")
-            m = re.search(r"<title>(.*?)</title>", rr.text, re.S | re.I)
-            log(f"DIAG   title: {m.group(1).strip() if m else ''}")
-            links = sorted(set(re.findall(r'href=["\']([^"\'#][^"\']*)["\']', rr.text)))
-            for l in links:
-                if not re.search(r"\.(css|png|jpg|ico|svg|woff)", l, re.I):
-                    log(f"DIAG   href {l}")
-            for u in sorted(set(re.findall(r'url\s*:\s*["\']([^"\']+)["\']', rr.text))):
-                log(f"DIAG   ajax {u}")
-            for sc in sorted(set(re.findall(r'<script[^>]*src=["\']([^"\']+)', rr.text, re.I))):
-                log(f"DIAG   script {sc}")
+
+        def cau_truc(ten, html):
+            for l in sorted(set(re.findall(r'href=["\']([^"\'#][^"\']*)["\']', html))):
+                if not re.search(r"\.(css|png|jpg|ico|svg|woff)|^javascript", l, re.I):
+                    log(f"DIAG {ten} href {l}")
+            for u in sorted(set(re.findall(r'url\s*:\s*["\']([^"\']+)["\']', html))):
+                log(f"DIAG {ten} ajax {u}")
+            for u in sorted(set(re.findall(r'["\'](/[A-Za-z]+/[A-Za-z_]+)["\']', html))):
+                log(f"DIAG {ten} path {u}")
+            for u in sorted(set(re.findall(r'https?://[a-z0-9.]*tlu\.edu\.vn[^"\'\s<)]*', html))):
+                log(f"DIAG {ten} tlu-url {u[:120]}")
+            for sc in sorted(set(re.findall(r'<script[^>]*src=["\']([^"\']+)', html, re.I))):
+                log(f"DIAG {ten} script {sc}")
+
+        cau_truc("dashboard", r.text)
+        self._dashboard_html = r.text
         raise RuntimeError("Chế độ chẩn đoán sau đăng nhập: dừng.")
 
     def _kiem_tra_phien(self):
