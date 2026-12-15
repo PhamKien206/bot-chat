@@ -1,8 +1,10 @@
 """
 Bot Telegram báo Lịch học / Lịch thi / Học phí từ cổng sinh viên Thủy Lợi (sinhvien1.tlu.edu.vn).
 
-Gọi thẳng API của web trường (đúng các request mà trang web tự gọi), không cần trình duyệt:
-mỗi lần chạy chỉ vài giây.
+Hỗ trợ 2 cơ chế đăng nhập (chọn qua TLU_LOGIN_MODE):
+    - "cu"  (mặc định): OAuth tại /education/oauth/token
+    - "moi": form AJAX tại sv.tlu.edu.vn/sinh-vien-dang-nhap.html
+             (User, Password mã hóa PBKDF2+AES-CBC+Base64, Captcha, __RequestVerificationToken)
 
 Chạy bởi GitHub Actions mỗi ngày (xem .github/workflows/run_bot.yml):
     python bot_telegram.py         Tự chọn: thứ Hai gửi thêm tổng quan cả tuần.
@@ -17,24 +19,17 @@ Chạy bởi GitHub Actions mỗi ngày (xem .github/workflows/run_bot.yml):
 Tham số thứ hai (tùy chọn) chọn NGÀY ĐƯỢC BÁO:
     auto (mặc định)   chạy từ 12h trưa trở đi -> báo lịch NGÀY MAI; chạy buổi sáng -> báo lịch HÔM NAY.
     homnay / ngaymai  ép báo hôm nay / ngày mai.
-Nhờ vậy muốn đổi giờ gửi chỉ cần sửa dòng cron, bot tự báo đúng ngày.
-(Web trường đóng lúc rạng sáng nên nên chạy buổi tối hôm trước.)
-
-Mỗi lần chạy bot gửi (với "ngày được báo" là hôm nay hoặc ngày mai như trên):
-    - 🖼️ Ảnh thời khóa biểu cả tuần dạng bảng (cột Thứ Hai..Chủ Nhật, hàng Tiết 1..15),
-      cột hôm nay được tô nổi.
-    - Lịch học hôm nay (hoặc báo nghỉ), kèm môn thi hôm nay nếu có.
-    - 🚨 Lịch thi MỚI / THAY ĐỔI ngay khi trường đăng.
-    - ⏰ Nhắc trước 1 ngày khi ngày mai có thi.
-    - 💰 Học phí: báo khi số tiền còn phải đóng thay đổi; thứ Hai nhắc lại nếu còn nợ.
-    - Thứ Hai: thêm danh sách các môn thi sắp tới (và lịch tuần dạng chữ nếu không vẽ được ảnh).
 
 Biến môi trường cần có:
     TELE_BOT_TOKEN, TELE_CHAT_ID, MSV, PASS_TRUONG
 Tùy chọn:
-    BOT_STATE_DIR   thư mục lưu trạng thái giữa các lần chạy (mặc định .bot_state)
-    TLU_BASE_URL    đổi địa chỉ web (dùng khi test)
-    TLU_LOGIN_URL   đổi địa chỉ đăng nhập (mặc định = TLU_BASE_URL)
+    BOT_STATE_DIR       thư mục lưu trạng thái giữa các lần chạy (mặc định .bot_state)
+    TLU_BASE_URL        đổi địa chỉ web API (dùng khi test)
+    TLU_LOGIN_URL       đổi địa chỉ đăng nhập (mặc định = TLU_BASE_URL)
+    TLU_LOGIN_MODE      "cu" (mặc định) hoặc "moi" để dùng đăng nhập mới
+    TLU_LOGIN_NEW_URL   địa chỉ trang đăng nhập mới (mặc định https://sv.tlu.edu.vn)
+    TLU_UID             giá trị UID gửi trong form mới (mặc định 108)
+    TLU_RETURN_URL      giá trị ReturnUrl gửi trong form mới (mặc định /)
 """
 
 import io
@@ -77,16 +72,38 @@ API_TONG_KET = f"{API}/api/studentsummarymark/getbystudent"                     
 # không phải thông tin bí mật của bạn.
 OAUTH_CLIENT = {"client_id": "education_client", "client_secret": "password"}
 
+# ─── ĐĂNG NHẬP MỚI (sv.tlu.edu.vn) ───────────────────────────
+LOGIN_MODE = os.environ.get("TLU_LOGIN_MODE", "cu").strip().lower()
+LOGIN_NEW_URL = os.environ.get("TLU_LOGIN_NEW_URL", "https://sv.tlu.edu.vn").rstrip("/")
+API_DANG_NHAP_MOI = f"{LOGIN_NEW_URL}/sinh-vien-dang-nhap.html"
+API_GET_PRIVATE_KEY = f"{LOGIN_NEW_URL}/Common/GetPrivateKey"
+API_GET_CAPTCHA = f"{LOGIN_NEW_URL}/WebCommon/GetCaptcha"
+UID_MAC_DINH = os.environ.get("TLU_UID", "108")
+RETURN_URL_MAC_DINH = os.environ.get("TLU_RETURN_URL", "/")
+
+try:
+    import base64 as _b64
+    import hashlib as _hashlib
+    import secrets as _secrets
+    from cryptography.hazmat.backends import default_backend as _backend
+    from cryptography.hazmat.primitives import padding as _pad
+    from cryptography.hazmat.primitives.ciphers import (
+        Cipher as _Cipher,
+        algorithms as _alg,
+        modes as _modes,
+    )
+    CO_CRYPTO = True
+except ImportError:
+    CO_CRYPTO = False
+
 try:
     VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 except ZoneInfoNotFoundError:
     VN_TZ = timezone(timedelta(hours=7))
-TIMEOUT_API = 30            # giây
-MAX_RETRY_API = 5           # web trường hay lỗi 502/timeout vài chục giây -> thử lại lâu hơn
+TIMEOUT_API = 30
+MAX_RETRY_API = 5
 MAX_RETRY_TELEGRAM = 3
-LAN_THI = (1, 2, 3)         # lần 1 (thi chính), lần 2-3 (thi lại)
-# Học kỳ còn liên quan tới lịch thi: đã bắt đầu (hoặc bắt đầu trong 30 ngày tới)
-# và kết thúc chưa quá 60 ngày (trường hay xếp thi sau khi học kỳ kết thúc).
+LAN_THI = (1, 2, 3)
 THI_TRUOC_HK_NGAY = 30
 THI_SAU_HK_NGAY = 60
 SO_LUONG_SONG_SONG = 6
@@ -94,21 +111,76 @@ SO_LUONG_SONG_SONG = 6
 STATE_DIR = Path(os.environ.get("BOT_STATE_DIR", ".bot_state"))
 STATE_FILE = STATE_DIR / "state.json"
 
-GIO_BAO_NGAY_MAI = 12       # chạy từ giờ này (giờ VN) trở đi thì báo lịch của ngày mai
+GIO_BAO_NGAY_MAI = 12
 TEN_THU = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
 
-# Giờ các tiết học của trường (hàng của bảng thời khóa biểu).
 GIO_TIET = (
     ("07:00", "07:50"), ("07:55", "08:45"), ("08:50", "09:40"), ("09:45", "10:35"), ("10:40", "11:30"),
     ("11:35", "12:25"), ("12:55", "13:45"), ("13:50", "14:40"), ("14:45", "15:35"), ("15:40", "16:30"),
     ("16:35", "17:25"), ("17:30", "18:20"), ("18:50", "19:40"), ("19:45", "20:35"), ("20:40", "21:30"),
 )
-# Font có dấu tiếng Việt: ưu tiên font kèm trong repo (thư mục fonts/), sau đó font của máy.
 THU_MUC_FONT = (Path(__file__).resolve().parent / "fonts", Path("/usr/share/fonts/truetype/dejavu"))
 
 
 class LoiDangNhap(Exception):
     """Sai tài khoản/mật khẩu: không thử lại để tránh bị khóa tài khoản."""
+
+
+# =========================================================
+# MÃ HÓA MẬT KHẨU CHO ĐĂNG NHẬP MỚI
+# =========================================================
+
+def _giai_key_server(key_text):
+    """Key từ /Common/GetPrivateKey có thể là hex, base64 hoặc chuỗi thuần."""
+    key_text = (key_text or "").strip()
+    if not key_text:
+        raise RuntimeError("Key server rỗng.")
+    # Thử hex
+    try:
+        b = bytes.fromhex(key_text)
+        if len(b) >= 8:
+            return b
+    except ValueError:
+        pass
+    # Thử base64
+    try:
+        padded = key_text + "=" * (-len(key_text) % 4)
+        b = _b64.b64decode(padded)
+        if len(b) >= 8:
+            return b
+    except Exception:
+        pass
+    # Fallback: dùng trực tiếp chuỗi
+    return key_text.encode("utf-8")
+
+
+def ma_hoa_mat_khau(password, key_server_text):
+    """
+    Mã hóa mật khẩu theo mô tả:
+      - PBKDF2 1000 vòng (HMAC-SHA256) với salt = key server
+      - AES-CBC (256-bit) với key dẫn xuất, IV ngẫu nhiên 16 byte
+      - Kết quả: Base64(IV + ciphertext)  (mô phỏng CryptoJS iv.concat(ciphertext))
+    """
+    if not CO_CRYPTO:
+        raise RuntimeError("Thiếu thư viện cryptography. Cài: pip install cryptography")
+
+    salt = _giai_key_server(key_server_text)
+    key_aes = _hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        1000,
+        dklen=32,
+    )
+    iv = _secrets.token_bytes(16)
+    cipher = _Cipher(_alg.AES(key_aes), _modes.CBC(iv), backend=_backend())
+    encryptor = cipher.encryptor()
+
+    padder = _pad.PKCS7(_alg.AES.block_size).padder()
+    padded = padder.update(password.encode("utf-8")) + padder.finalize()
+    ciphertext = encryptor.update(padded) + encryptor.finalize()
+
+    return _b64.b64encode(iv + ciphertext).decode("ascii")
 
 
 # =========================================================
@@ -138,7 +210,6 @@ def tien(so):
 
 
 def link_lan_chay():
-    """Link tới lần chạy GitHub Actions hiện tại (nếu có)."""
     server = os.environ.get("GITHUB_SERVER_URL")
     repo = os.environ.get("GITHUB_REPOSITORY")
     run_id = os.environ.get("GITHUB_RUN_ID")
@@ -150,15 +221,6 @@ def link_lan_chay():
 # =========================================================
 # SSL: BỔ SUNG CHỨNG CHỈ TRUNG GIAN MÀ MÁY CHỦ TRƯỜNG GỬI THIẾU
 # =========================================================
-#
-# Máy chủ web trường không gửi kèm chứng chỉ trung gian (intermediate certificate).
-# Trình duyệt tự tải mắt xích còn thiếu nên vẫn vào được web, còn Python thì báo
-# CERTIFICATE_VERIFY_FAILED. Thay vì TẮT kiểm tra SSL (nguy hiểm: mật khẩu đi qua kết nối
-# không xác minh), bot làm giống trình duyệt:
-#   1. Đọc chứng chỉ công khai của máy chủ (không gửi dữ liệu gì qua kết nối này).
-#   2. Lấy địa chỉ tải chứng chỉ trung gian ghi sẵn trong đó (mục "CA Issuers"), tải về.
-#   3. Ghép với bộ chứng chỉ gốc tin cậy (certifi) rồi XÁC MINH ĐẦY ĐỦ như bình thường.
-# Chứng chỉ tải về không thể giả mạo được: nó vẫn phải được chứng chỉ gốc tin cậy ký.
 
 CA_BUNDLE = STATE_DIR / "ca_bundle.pem"
 
@@ -189,13 +251,13 @@ def tao_ca_bundle(host, port=443):
 
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE        # CHỈ để đọc chứng chỉ công khai, không gửi gì
+    ctx.verify_mode = ssl.CERT_NONE
     with socket.create_connection((host, port), timeout=TIMEOUT_API) as sock:
         with ctx.wrap_socket(sock, server_hostname=host) as tls:
             la = cert = x509.load_der_x509_certificate(tls.getpeercert(binary_form=True))
 
     them = []
-    for _ in range(4):                     # đi ngược chuỗi chứng chỉ tới gốc
+    for _ in range(4):
         try:
             aia = cert.extensions.get_extension_for_oid(ExtensionOID.AUTHORITY_INFORMATION_ACCESS).value
         except x509.ExtensionNotFound:
@@ -206,20 +268,16 @@ def tao_ca_bundle(host, port=443):
             break
         cha = _doc_chung_chi(requests.get(urls[0], timeout=TIMEOUT_API).content)[0]
         them.append(cha)
-        if cha.issuer == cha.subject:      # đã tới chứng chỉ gốc
+        if cha.issuer == cha.subject:
             break
         cert = cha
     if not them:
         raise RuntimeError("Chứng chỉ web trường không ghi nơi tải chứng chỉ trung gian.")
 
-    # XÁC MINH trước khi tin: chuỗi lá -> trung gian phải được một chứng chỉ GỐC TIN CẬY ký
-    # và đúng tên miền. Bắt buộc, vì Python 3.13 coi mọi chứng chỉ trong bộ tin cậy là "gốc"
-    # (partial chain): nếu thêm bừa chứng chỉ tải về, kẻ giả mạo có thể tự làm trung gian.
     goc = Path(certifi.where()).read_bytes()
     chuoi = _xac_minh_chuoi(host, la, them, goc)
-    trung_gian = chuoi[1:-1]               # bỏ chứng chỉ lá và chứng chỉ gốc (đã có sẵn)
+    trung_gian = chuoi[1:-1]
 
-    # Mỗi máy chủ (sinhvien1, sv...) lưu chứng chỉ trung gian riêng, rồi ghép tất cả vào 1 bộ.
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     (STATE_DIR / f"ca_them_{host}.pem").write_bytes(b"".join(c.public_bytes(Encoding.PEM) for c in trung_gian))
     CA_BUNDLE.write_bytes(goc + b"\n" + b"".join(p.read_bytes() for p in sorted(STATE_DIR.glob("ca_them_*.pem"))))
@@ -228,7 +286,6 @@ def tao_ca_bundle(host, port=443):
 
 
 def _xac_minh_chuoi(host, la, trung_gian, goc_pem):
-    """Xác minh đầy đủ (chữ ký, hạn dùng, tên miền) bằng bộ gốc tin cậy. Sai -> raise."""
     import ipaddress
     from cryptography import x509
     from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
@@ -254,66 +311,198 @@ class TluApi:
         self.password = password
         self.s = requests.Session()
         self.s.headers["Accept"] = "application/json"
-        self._da_sua_ssl = set()           # các máy chủ đã bổ sung chứng chỉ trong lần chạy này
-        if CA_BUNDLE.exists():             # bộ chứng chỉ đã bổ sung từ lần chạy trước
+        self._da_sua_ssl = set()
+        if CA_BUNDLE.exists():
             self.s.verify = str(CA_BUNDLE)
 
     def _sua_ssl(self, url):
-        """Gặp lỗi chứng chỉ: bổ sung chứng chỉ trung gian (mỗi máy chủ 1 lần mỗi lần chạy)."""
         u = urlparse(url)
         if u.hostname in self._da_sua_ssl:
             return False
         self._da_sua_ssl.add(u.hostname)
         try:
             self.s.verify = tao_ca_bundle(u.hostname, u.port or 443)
-            self.s.close()                 # bỏ kết nối cũ để chắc chắn dùng bộ chứng chỉ mới
+            self.s.close()
             return True
         except Exception as e:
             log(f"⚠️ Không bổ sung được chứng chỉ: {ngan_gon(e)}")
             return False
 
     def _goi(self, method, url, **kw):
-        """Gọi API, tự thử lại khi lỗi mạng hoặc máy chủ trường lỗi (5xx)."""
         loi = None
         i = 0
         while i < MAX_RETRY_API:
             i += 1
             try:
-                # Truyền verify trực tiếp: requests có lỗi đã biết là biến môi trường
-                # REQUESTS_CA_BUNDLE ghi đè session.verify.
                 r = self.s.request(method, url, timeout=TIMEOUT_API, verify=self.s.verify, **kw)
                 if r.status_code < 500:
                     return r
                 loi = f"HTTP {r.status_code}"
-                # Ghi thêm máy chủ nào trả lỗi + vài chữ đầu trang lỗi để dễ biết web trường sập hay chặn.
                 than = " ".join(r.text.split())[:150]
                 log(f"   ↳ {r.request.method} {url} | server={r.headers.get('Server', '?')} | {than}")
             except requests.exceptions.SSLError as e:
                 loi = e
                 if self._sua_ssl(url):
-                    i -= 1                 # thử lại ngay, không tính là 1 lần lỗi
+                    i -= 1
                     continue
             except requests.RequestException as e:
                 loi = e
             log(f"⚠️ API lỗi ({i}/{MAX_RETRY_API}): {ngan_gon(loi)}")
             if i < MAX_RETRY_API:
-                time.sleep(5 * i)      # 5, 10, 15, 20 giây
+                time.sleep(5 * i)
         raise RuntimeError(f"Không gọi được API web trường: {ngan_gon(loi)}")
 
     def dang_nhap(self):
+        if LOGIN_MODE == "moi":
+            return self._dang_nhap_moi()
+        # ── Nhánh OAuth cũ ──
         r = self._goi("POST", API_DANG_NHAP, data={
             **OAUTH_CLIENT,
             "grant_type": "password",
             "username": self.msv,
             "password": self.password,
         })
-        if r.status_code in (400, 401):     # OAuth trả invalid_grant khi sai mật khẩu
+        if r.status_code in (400, 401):
             raise LoiDangNhap("Sai MSV hoặc mật khẩu.")
         r.raise_for_status()
         token = r.json().get("access_token")
         if not token:
             raise RuntimeError("API đăng nhập không trả về token.")
         self.s.headers["Authorization"] = f"Bearer {token}"
+
+    # ─── ĐĂNG NHẬP MỚI (sv.tlu.edu.vn) ────────────────────────
+    def _lay_request_verification_token(self):
+        r = self._goi("GET", API_DANG_NHAP_MOI)
+        r.raise_for_status()
+        m = re.search(r'name=["\']__RequestVerificationToken["\'][^>]*value=["\']([^"\']+)["\']', r.text)
+        token = m.group(1) if m else ""
+        if not token:
+            token = self.s.cookies.get("__RequestVerificationToken") or ""
+        if not token:
+            raise RuntimeError("Không tìm thấy __RequestVerificationToken trên trang đăng nhập.")
+        return token
+
+    def _lay_key_server(self):
+        r = self._goi("GET", API_GET_PRIVATE_KEY)
+        r.raise_for_status()
+        try:
+            js = r.json()
+            if isinstance(js, dict):
+                for k in ("value", "Value", "key", "Key", "data", "Data"):
+                    if js.get(k):
+                        return str(js[k])
+                return str(js)
+        except ValueError:
+            pass
+        return r.text.strip()
+
+    def _lay_captcha(self):
+        r = self._goi("GET", API_GET_CAPTCHA)
+        r.raise_for_status()
+        if not r.content:
+            raise RuntimeError("Captcha rỗng.")
+        return r.content
+
+    def _giai_captcha(self, captcha_bytes):
+        try:
+            from captcha_bot import nhan_dien_anh_captcha
+            text, _conf = nhan_dien_anh_captcha(raw_bytes=captcha_bytes)
+            text = (text or "").strip()
+            if text:
+                return text
+            raise RuntimeError("Model captcha trả về rỗng.")
+        except Exception as e:
+            raise RuntimeError(
+                f"Không giải được captcha tự động ({ngan_gon(e)}). "
+                "Cần có captcha_model.pt huấn luyện cho loại captcha mới."
+            )
+
+    def _dang_nhap_moi(self):
+        if not CO_CRYPTO:
+            raise RuntimeError("Thiếu thư viện cryptography. Cài: pip install cryptography")
+
+        token_csrf = self._lay_request_verification_token()
+        log("✅ [login mới] Đã lấy __RequestVerificationToken")
+
+        key_server = self._lay_key_server()
+        log(f"✅ [login mới] Đã lấy key server (độ dài {len(key_server)})")
+
+        captcha_bytes = self._lay_captcha()
+        log("✅ [login mới] Đã tải ảnh captcha")
+
+        captcha_text = self._giai_captcha(captcha_bytes)
+        log(f"✅ [login mới] Captcha giải được: {captcha_text!r}")
+
+        password_enc = ma_hoa_mat_khau(self.password, key_server)
+        log("✅ [login mới] Đã mã hóa mật khẩu (PBKDF2+AES-CBC+Base64)")
+
+        form_data = {
+            "UserName": self.msv,
+            "Password": password_enc,
+            "Captcha": captcha_text,
+            "__RequestVerificationToken": token_csrf,
+            "UID": UID_MAC_DINH,
+            "SSOData": "",
+            "ReturnUrl": RETURN_URL_MAC_DINH,
+        }
+
+        host = urlparse(API_DANG_NHAP_MOI).hostname or "sv.tlu.edu.vn"
+        if not self.s.cookies.get("__RequestVerificationToken"):
+            try:
+                self.s.cookies.set("__RequestVerificationToken", token_csrf, domain=host)
+            except Exception:
+                pass
+
+        headers = {
+            "X-Requested-With": "XMLHttpRequest",
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "Referer": API_DANG_NHAP_MOI,
+            "Origin": LOGIN_NEW_URL,
+        }
+        r = self._goi("POST", API_DANG_NHAP_MOI, data=form_data, headers=headers)
+
+        if r.status_code in (400, 401, 403):
+            than = " ".join(r.text.split())[:200]
+            raise LoiDangNhap(f"Sai MSV/mật khẩu/captcha hoặc bị từ chối ({r.status_code}): {than}")
+        r.raise_for_status()
+
+        try:
+            js = r.json()
+        except ValueError:
+            js = {}
+
+        if isinstance(js, dict):
+            ok = js.get("success", js.get("Success", js.get("isSuccess")))
+            if ok is False or js.get("error") or js.get("Error"):
+                msg = js.get("message") or js.get("Message") or js.get("error") or "đăng nhập thất bại"
+                raise LoiDangNhap(f"Server báo lỗi: {msg}")
+            token = (js.get("access_token") or js.get("token")
+                     or js.get("AccessToken") or js.get("Token"))
+            if token:
+                self.s.headers["Authorization"] = f"Bearer {token}"
+
+        # Trang đăng nhập mới trả 200 cả khi sai captcha, và cookie phiên của sv.tlu.edu.vn
+        # chưa chắc dùng được cho API dữ liệu ở BASE_URL. Chỉ coi là đăng nhập được khi
+        # gọi thử một API cần đăng nhập thành công.
+        self._kiem_tra_phien()
+        cach = "token Bearer" if "Authorization" in self.s.headers else "cookie phiên"
+        log(f"✅ [login mới] Đăng nhập OK ({cach}).")
+
+    def _kiem_tra_phien(self):
+        r = self._goi("GET", API_HOC_KY)
+        if r.status_code in (401, 403):
+            raise RuntimeError(
+                f"Đăng nhập mới không có hiệu lực với API {BASE_URL} (HTTP {r.status_code}): "
+                "có thể captcha sai, hoặc phiên của sv.tlu.edu.vn không dùng được cho API này."
+            )
+        r.raise_for_status()
+        try:
+            r.json()
+        except ValueError:
+            raise RuntimeError(
+                f"Sau khi đăng nhập mới, API {BASE_URL} trả về trang không phải JSON "
+                "(thường là trang đăng nhập): phiên chưa được chấp nhận."
+            )
 
     def get(self, url):
         r = self._goi("GET", url)
@@ -326,18 +515,11 @@ class TluApi:
 # =========================================================
 
 def nhom_thuc_hanh(ten_lop):
-    """'Lập trình mạng-5-26 (66ANM2 (THM 1))' -> 'THM 1'."""
     m = re.search(r"\b(TH[A-ZĐ]*\s*\d+)\b", ten_lop or "")
     return m.group(1) if m else ""
 
 
 def tach_buoi_hoc(cac_mon):
-    """
-    JSON môn học -> danh sách khung giờ học, mỗi phần tử:
-        thu (0 = thứ Hai .. 6 = Chủ nhật), tu/den (ngày ISO), bat_dau/ket_thuc ("12:55"),
-        tiet ("7-9"), mon, phong, gv, nhom ("THM 1" nếu là buổi thực hành)
-    weekIndex của trường: 2 = Thứ Hai ... 7 = Thứ Bảy, 8 = Chủ nhật.
-    """
     buoi = []
     for mon in cac_mon or []:
         lop = mon.get("courseSubject") or {}
@@ -386,7 +568,6 @@ def _ten_mon(b):
 # =========================================================
 
 def _ngay_thi(phong_thi):
-    """Ưu tiên chuỗi ngày mà web hiển thị (dd/mm/yyyy); không có thì dùng timestamp."""
     m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", phong_thi.get("examDateString") or "")
     if m:
         d, thang, nam = map(int, m.groups())
@@ -401,11 +582,6 @@ def _ngay_thi(phong_thi):
 
 
 def tach_lich_thi(ds, nguon):
-    """
-    JSON lịch thi -> danh sách môn thi gọn.
-    KHÔNG bỏ môn nào: không đọc được ngày thì để ngay = "" và vẫn báo ("chưa rõ ngày").
-    `nguon` = "hk|đợt|lần" để nhận ra cùng một môn khi phòng/giờ thay đổi.
-    """
     ket_qua = []
     for e in ds or []:
         p = e.get("examRoom") or {}
@@ -435,7 +611,6 @@ def _d(t):
 
 
 def con_lien_quan(t, ngay):
-    """Môn chưa thi (hoặc chưa rõ ngày thì vẫn giữ để không bỏ sót)."""
     return not t["ngay"] or t["ngay"] >= ngay.isoformat()
 
 
@@ -455,7 +630,7 @@ def _ten_thi(t):
 
 def dong_thi(t, kem_ngay=True, thay_doi=()):
     phan = [f"📝 {_ten_thi(t)}"]
-    phan += [f"⚠️ {x}" for x in thay_doi]          # vd "⚠️ Phòng: 301-A2 → 205-A2"
+    phan += [f"⚠️ {x}" for x in thay_doi]
     phan.append((f"🗓️ {_ngay_hien_thi(t)} · " if kem_ngay else "🕐 ") + _gio(t))
     chi_tiet = " · ".join(x for x in (f"📍 {t['phong']}" if t["phong"] else "",
                                      f"SBD {t['sbd']}" if t["sbd"] else "") if x)
@@ -469,7 +644,6 @@ _TRUONG_SO_SANH = (("ngay", "Ngày", _ngay_hien_thi), ("bat_dau", "Giờ", _gio)
 
 
 def so_sanh_thi(cu, moi):
-    """Các dòng mô tả thay đổi, vd 'Phòng: 301-A2 → 205-A2'."""
     return [f"{ten}: {hien(cu)} → {hien(moi)}" for k, ten, hien in _TRUONG_SO_SANH if cu.get(k) != moi.get(k)]
 
 
@@ -505,7 +679,7 @@ def tin_hoc_phi(hp, tieu_de):
 # =========================================================
 
 DIEM_CHU_HE_4 = {"A": 4.0, "B+": 3.5, "B": 3.0, "C+": 2.5, "C": 2.0, "D+": 1.5, "D": 1.0, "F": 0.0}
-GIOI_HAN_TIN = 4000         # Telegram cho tối đa 4096 ký tự / tin
+GIOI_HAN_TIN = 4000
 
 
 def _so(x):
@@ -516,16 +690,10 @@ def _so(x):
 
 
 def _d10(x):
-    """7.5 -> '7.5', 8.0 -> '8', None -> '–'"""
     return "–" if x is None else f"{x:.2f}".rstrip("0").rstrip(".")
 
 
 def tach_diem(ds):
-    """
-    JSON điểm từng môn -> danh sách gọn, mỗi phần tử:
-        ma, mon, tc (tín chỉ), tinh_gpa, qt (điểm quá trình), thi (điểm thi), tk (tổng kết hệ 10),
-        chu (điểm chữ), he4, lan_hoc, lan_thi, hk (tên học kỳ), hk_thu_tu (để sắp xếp)
-    """
     ket_qua = []
     for x in ds or []:
         if not isinstance(x, dict):
@@ -540,13 +708,12 @@ def tach_diem(ds):
             "ma": mon.get("subjectCode") or x.get("subjectCode") or "",
             "mon": mon.get("subjectName") or x.get("subjectName") or "?",
             "tc": int(_so(mon.get("numberOfCredit")) or 0),
-            # GDTC, GDQP... có isCalculateMark = false: không tính vào GPA
             "tinh_gpa": mon.get("isCalculateMark") is not False,
             "qt": _so(x.get("markQT")),
             "thi": _so(x.get("markTHI")),
             "tk": _so(x.get("mark")),
             "chu": chu,
-            "he4": he4 if chu else None,          # chưa có điểm chữ = chưa có điểm chính thức
+            "he4": he4 if chu else None,
             "lan_hoc": x.get("studyTime"),
             "lan_thi": x.get("examRound"),
             "hk": hk.get("semesterName") or hk.get("semesterCode") or "Chưa rõ học kỳ",
@@ -556,14 +723,12 @@ def tach_diem(ds):
 
 
 def gpa(cac_mon):
-    """(GPA hệ 4, số tín chỉ) của các môn có điểm và được tính GPA. Không có môn nào -> (None, 0)."""
     tinh = [m for m in cac_mon if m["he4"] is not None and m["tinh_gpa"] and m["tc"] > 0]
     tc = sum(m["tc"] for m in tinh)
     return (sum(m["he4"] * m["tc"] for m in tinh) / tc, tc) if tc else (None, 0)
 
 
 def gpa_tich_luy(diem):
-    """Mỗi môn lấy lần điểm cao nhất (học lại/thi lại), bỏ môn F (chưa tích lũy)."""
     tot_nhat = {}
     for m in diem:
         if m["he4"] is None:
@@ -589,10 +754,9 @@ def _dong_mon(m):
 
 
 def chia_tin(cac_khoi, gioi_han=GIOI_HAN_TIN):
-    """Ghép các khối chữ thành ít tin nhất có thể, mỗi tin không quá `gioi_han` ký tự."""
     tin, hien = [], ""
     for khoi in cac_khoi:
-        while len(khoi) > gioi_han:                 # khối quá dài (hiếm): cắt cứng
+        while len(khoi) > gioi_han:
             if hien:
                 tin.append(hien)
                 hien = ""
@@ -609,7 +773,6 @@ def chia_tin(cac_khoi, gioi_han=GIOI_HAN_TIN):
 
 
 def tin_diem(diem, tong_ket=None):
-    """Danh sách tin nhắn: tổng quan GPA + điểm từng học kỳ (kỳ mới nhất trước)."""
     tong_ket = tong_ket or {}
     gpa_tl, tc_tl = gpa_tich_luy(diem)
     gpa_web = _so(tong_ket.get("mark4"))
@@ -645,7 +808,6 @@ def tin_diem(diem, tong_ket=None):
 # =========================================================
 
 def tin_hom_nay(buoi, thi, ngay, nhan="hôm nay"):
-    """Lịch của `ngay`; `nhan` = "hôm nay" hoặc "ngày mai" (cách gọi ngày đó trong tin)."""
     Nhan = nhan.capitalize()
     tieu_de = f"{TEN_THU[ngay.weekday()]} {ngay:%d/%m/%Y}"
     hoc = buoi_trong_ngay(buoi, ngay)
@@ -674,7 +836,6 @@ def tin_hom_nay(buoi, thi, ngay, nhan="hôm nay"):
 
 
 def tin_tuan(buoi, ngay):
-    """Lịch cả tuần dạng chữ (chỉ dùng khi không vẽ/gửi được ảnh bảng)."""
     dau = ngay - timedelta(days=ngay.weekday())
     khoang = f"({dau:%d/%m} - {dau + timedelta(days=6):%d/%m})"
     dong, tong = [f"📅 Lịch học tuần này {khoang}"], 0
@@ -694,7 +855,6 @@ def tin_tuan(buoi, ngay):
 
 
 def tin_thi_sap_toi(thi, ngay):
-    """Danh sách môn thi sắp tới (gửi sáng thứ Hai). Không có môn nào -> ""."""
     sap_toi = [t for t in thi if con_lien_quan(t, ngay)]
     if not sap_toi:
         return ""
@@ -707,15 +867,14 @@ def tin_thi_sap_toi(thi, ngay):
 
 
 # =========================================================
-# ẢNH THỜI KHÓA BIỂU DẠNG BẢNG (giống trang web trường)
+# ẢNH THỜI KHÓA BIỂU DẠNG BẢNG
 # =========================================================
 
 def _khoang_tiet(b):
-    """Buổi học -> (tiết đầu, tiết cuối), đánh số từ 1. Không xác định được -> None."""
     so = [int(x) for x in re.findall(r"\d+", b.get("tiet") or "")]
     if so:
         dau, cuoi = so[0], so[-1]
-    else:                                   # không có số tiết: suy ra từ giờ học
+    else:
         dau = next((i + 1 for i, g in enumerate(GIO_TIET) if g[0] <= b["bat_dau"] <= g[1]), None)
         cuoi = next((i + 1 for i, g in enumerate(GIO_TIET) if g[0] <= b["ket_thuc"] <= g[1]), dau)
         if dau is None:
@@ -734,7 +893,6 @@ def _font(dam, co):
 
 
 def _xuong_dong(ve, text, font, rong, toi_da):
-    """Ngắt `text` thành tối đa `toi_da` dòng vừa bề rộng `rong` (dòng cuối quá dài thì thêm …)."""
     dong, hien = [], ""
     for tu in text.split():
         thu = f"{hien} {tu}".strip()
@@ -755,16 +913,10 @@ def _xuong_dong(ve, text, font, rong, toi_da):
 
 
 def ve_lich_tuan(buoi, ngay, nhan="hôm nay"):
-    """
-    Vẽ thời khóa biểu của tuần chứa `ngay` thành ảnh PNG (bytes):
-    cột = Thứ Hai..Chủ Nhật, hàng = Tiết 1..15, mỗi ô ghi tên môn (xanh) + phòng (đỏ).
-    Cột của `ngay` được tô nổi.
-    """
     from PIL import Image, ImageDraw
 
     dau_tuan = ngay - timedelta(days=ngay.weekday())
     so_tiet = len(GIO_TIET)
-    # o[(tiết, thứ)] = [(tên môn, phòng), ...]
     o = {}
     for k in range(7):
         for b in buoi_trong_ngay(buoi, dau_tuan + timedelta(days=k)):
@@ -775,11 +927,11 @@ def ve_lich_tuan(buoi, ngay, nhan="hôm nay"):
             for tiet in range(kt[0], kt[1] + 1):
                 o.setdefault((tiet, k), []).append((b["mon"], phong))
 
-    LE, R_TIET, R_COT = 24, 170, 206                 # lề, rộng cột "Tiết", rộng cột ngày
-    C_TIEU_DE, C_DAU, C_HANG = 70, 74, 92            # cao: tiêu đề, hàng tên thứ, mỗi hàng tiết
+    LE, R_TIET, R_COT = 24, 170, 206
+    C_TIEU_DE, C_DAU, C_HANG = 70, 74, 92
     rong = LE * 2 + R_TIET + R_COT * 7
     cao = LE + C_TIEU_DE + C_DAU + C_HANG * so_tiet + LE
-    x0, y0 = LE, LE + C_TIEU_DE                      # góc trên-trái của bảng
+    x0, y0 = LE, LE + C_TIEU_DE
 
     NEN, NEN_LE, KE = "#ffffff", "#f7f9fc", "#e3e8ef"
     NEN_NAY, NEN_NAY_LE, DAU_NAY = "#fff8e1", "#fff3cd", "#ffe08a"
@@ -798,7 +950,6 @@ def ve_lich_tuan(buoi, ngay, nhan="hôm nay"):
     def x_cot(k):
         return x0 + R_TIET + R_COT * k
 
-    # nền các hàng (xen kẽ) + cột hôm nay
     hom_nay_k = ngay.weekday()
     for i in range(so_tiet):
         y = y0 + C_DAU + C_HANG * i
@@ -808,14 +959,12 @@ def ve_lich_tuan(buoi, ngay, nhan="hôm nay"):
                      fill=NEN_NAY_LE if i % 2 == 0 else NEN_NAY)
     ve.rectangle((x_cot(hom_nay_k), y0, x_cot(hom_nay_k + 1), y0 + C_DAU), fill=DAU_NAY)
 
-    # hàng tiêu đề: tên thứ + ngày
     for k in range(7):
         d = dau_tuan + timedelta(days=k)
         ve.text((x_cot(k) + 10, y0 + 12), TEN_THU[k], font=f_dau, fill=CHU)
         ve.text((x_cot(k) + 10, y0 + 42), f"{d:%d/%m}" + (f"  ({nhan})" if k == hom_nay_k else ""),
                 font=f_ngay, fill=CHU if k == hom_nay_k else CHU_MO)
 
-    # cột tiết + các ô
     for i, (bd, kt) in enumerate(GIO_TIET):
         y = y0 + C_DAU + C_HANG * i
         ve.text((x0 + 10, y + 20), f"Tiết {i + 1}", font=f_tiet, fill=CHU)
@@ -835,7 +984,6 @@ def ve_lich_tuan(buoi, ngay, nhan="hôm nay"):
                 ve.text((x_cot(k) + 9, yy + 2), _xuong_dong(ve, phong, f_phong, R_COT - 18, 1)[0],
                         font=f_phong, fill=DO)
 
-    # đường kẻ
     y_cuoi = y0 + C_DAU + C_HANG * so_tiet
     for i in range(so_tiet + 1):
         y = y0 + C_DAU + C_HANG * i
@@ -850,11 +998,11 @@ def ve_lich_tuan(buoi, ngay, nhan="hôm nay"):
 
 
 # =========================================================
-# ẢNH BẢNG ĐIỂM (lệnh /tracuudiem)
+# ẢNH BẢNG ĐIỂM
 # =========================================================
 
 MAU_DIEM_CHU = {"A": "#2b8a3e", "B": "#1971c2", "C": "#e67700", "D": "#d9480f", "F": "#e03131"}
-CAO_TOI_DA_TRANG = 3200     # px; dài hơn thì chia nhiều ảnh (Telegram giới hạn tỉ lệ ảnh 1:20)
+CAO_TOI_DA_TRANG = 3200
 
 
 def _ten_mon_bang(m):
@@ -869,11 +1017,6 @@ def _ten_mon_bang(m):
 
 
 def ve_bang_diem(diem, tong_ket=None):
-    """
-    Bảng điểm thành 1 hoặc vài ảnh PNG (list bytes). Đầu ảnh: GPA tích lũy, tín chỉ, môn nợ.
-    Mỗi học kỳ (mới nhất trước) là một bảng: STT, Môn, TC, QT, Thi, TK (hệ 10), Chữ, Hệ 4 + GPA kỳ.
-    Không có điểm nào -> [].
-    """
     from PIL import Image, ImageDraw
 
     if not diem:
@@ -885,7 +1028,6 @@ def ve_bang_diem(diem, tong_ket=None):
                 - {m["mon"] for m in diem if m["chu"] and m["chu"] != "F"})
 
     LE = 24
-    # (tiêu đề, rộng, căn giữa?)
     COT = [("STT", 56, True), ("Môn học", 430, False), ("TC", 56, True), ("QT", 76, True),
            ("Thi", 76, True), ("TK", 76, True), ("Chữ", 70, True), ("Hệ 4", 76, True)]
     rong_bang = sum(c[1] for c in COT)
@@ -900,7 +1042,6 @@ def ve_bang_diem(diem, tong_ket=None):
 
     nhap = ImageDraw.Draw(Image.new("RGB", (1, 1)))
 
-    # --- phần đầu (chỉ ở ảnh đầu tiên)
     dong_dau = []
     if gpa_web is not None:
         dong_dau.append(f"GPA tích lũy: {gpa_web:.2f}/4" + (f"  ·  hệ 10: {gpa_web10:.2f}" if gpa_web10 is not None else ""))
@@ -911,11 +1052,10 @@ def ve_bang_diem(diem, tong_ket=None):
     dong_no = _xuong_dong(nhap, f"Còn nợ {len(no)} môn: " + ", ".join(no), f_tom_tat, rong_bang, 3) if no else []
     cao_dau = LE + 44 + 30 * len(dong_dau) + 28 * len(dong_no) + 12
 
-    # --- các học kỳ: tính trước chiều cao để chia trang
     theo_hk = {}
     for m in diem:
         theo_hk.setdefault((m["hk_thu_tu"], m["hk"]), []).append(m)
-    khoi = []           # (tiêu đề học kỳ, [(môn, [dòng tên])], chiều cao)
+    khoi = []
     for (_, ten_hk), cac_mon in sorted(theo_hk.items(), key=lambda kv: kv[0][0], reverse=True):
         g, tc = gpa(cac_mon)
         tieu_de = ten_hk + (f"   —   GPA kỳ: {g:.2f}  ({tc} TC)" if g is not None else "   —   chưa có điểm tổng kết")
@@ -959,11 +1099,9 @@ def ve_bang_diem(diem, tong_ket=None):
             y += 14
 
         for tieu_de, hang, _ in cac_khoi:
-            # dải tên học kỳ + GPA kỳ
             ve.rectangle((LE, y, LE + rong_bang, y + C_DAU_HK - 8), fill=NEN_HK)
             ve.text((LE + 12, y + 12), tieu_de, font=f_hk, fill=CHU)
             y += C_DAU_HK - 8
-            # hàng tiêu đề cột
             ve.rectangle((LE, y, LE + rong_bang, y + C_DAU_COT), fill=NEN_COT)
             x = LE
             for ten, w, giua in COT:
@@ -1023,7 +1161,6 @@ def lay_lich_hoc(api, hk):
 
 
 def hoc_ky_can_xem_thi(api, hk_hien_tai, ngay):
-    """Học kỳ hiện tại + học kỳ vừa kết thúc / sắp bắt đầu (lúc giao học kỳ vẫn không sót)."""
     ket_qua = {hk_hien_tai["id"]: hk_hien_tai.get("semesterName") or hk_hien_tai["id"]}
     try:
         for h in (api.get(API_DS_HOC_KY) or {}).get("content") or []:
@@ -1039,12 +1176,6 @@ def hoc_ky_can_xem_thi(api, hk_hien_tai, ngay):
 
 
 def lay_lich_thi(api, hk, ngay, state):
-    """
-    Hỏi mọi (học kỳ liên quan × đợt × lần thi), song song cho nhanh.
-    Nguồn nào lỗi thì dùng lại kết quả lần trước của chính nguồn đó (state["thi_nguon"]),
-    để một request lỗi không làm "biến mất" môn thi.
-    Trả về (danh sách môn thi, tập nguồn tải thành công lần này).
-    """
     cache = state.setdefault("thi_nguon", {})
     nguon = []
     for hk_id, ten_hk in hoc_ky_can_xem_thi(api, hk, ngay).items():
@@ -1066,7 +1197,7 @@ def lay_lich_thi(api, hk, ngay, state):
             khoa = "|".join(map(str, n))
             if isinstance(kq, Exception):
                 if khoa in cache:
-                    thi += cache[khoa]                       # dùng kết quả lần trước
+                    thi += cache[khoa]
                 else:
                     loi_khong_cache.append(kq)
                 continue
@@ -1082,7 +1213,6 @@ def lay_lich_thi(api, hk, ngay, state):
     if loi_khong_cache:
         log(f"⚠️ {len(loi_khong_cache)} nguồn lịch thi lỗi và chưa có bản lưu (sẽ thử lại lần sau)")
 
-    # bỏ trùng theo id, sắp theo ngày (môn chưa rõ ngày xếp đầu cho dễ thấy)
     gop = {t["id"]: t for t in thi}
     ket_qua = sorted(gop.values(), key=lambda t: (t["ngay"], t["bat_dau"], t["mon"]))
     log(f"✅ Lịch thi: {len(ket_qua)} môn, {len(ok)}/{len(nguon)} nguồn tải được")
@@ -1099,12 +1229,11 @@ def _an_toan(ham, *args):
 
 def lay_hoc_phi(api):
     hp = tach_hoc_phi(api.get(API_HOC_PHI))
-    log("✅ Học phí: " + ("còn nợ" if hp["con_no"] > 0 else "đã đóng đủ"))   # không in số tiền ra log public
+    log("✅ Học phí: " + ("còn nợ" if hp["con_no"] > 0 else "đã đóng đủ"))
     return hp
 
 
 def lay_diem(api):
-    """(điểm từng môn, bản tổng kết GPA của web trường). Bản tổng kết lỗi thì bot tự tính GPA."""
     diem = tach_diem(api.get(API_DIEM))
     tong_ket = {}
     try:
@@ -1113,7 +1242,7 @@ def lay_diem(api):
             tong_ket = tong_ket[0] if tong_ket else {}
     except Exception as e:
         log(f"⚠️ Không lấy được GPA tổng kết của web trường, bot tự tính: {ngan_gon(e)}")
-    log(f"✅ Điểm: {len(diem)} môn")                 # không in điểm ra log public
+    log(f"✅ Điểm: {len(diem)} môn")
     return diem, tong_ket if isinstance(tong_ket, dict) else {}
 
 
@@ -1157,7 +1286,6 @@ class Telegram:
                     except Exception:
                         pass
                 elif r.status_code < 500:
-                    # Lỗi do request (chat_id sai...): thử lại cũng vô ích.
                     log(f"❌ Telegram {method} lỗi {r.status_code}: {r.text}")
                     return False
                 log(f"⚠️ Telegram {r.status_code}, thử lại sau {cho}s")
@@ -1176,14 +1304,12 @@ class Telegram:
                          files={"photo": (ten_file, png, "image/png")})
 
     def _an_token(self, loi):
-        """Thông báo lỗi của requests có cả URL (chứa token bot): che đi trước khi in log."""
         return ngan_gon(loi).replace(self.base.rsplit("/bot", 1)[-1], "***")
 
     def cap_nhat(self, offset, cho):
-        """Tin nhắn mới gửi tới bot (long polling `cho` giây). Lỗi -> None."""
         data = {"timeout": cho, "allowed_updates": '["message"]'}
         if offset is not None:
-            data["offset"] = offset          # xác nhận đã xử lý mọi update có id < offset
+            data["offset"] = offset
         try:
             r = self.session.post(f"{self.base}/getUpdates", data=data, timeout=cho + 15)
             if r.ok:
@@ -1197,7 +1323,6 @@ class Telegram:
         return None
 
     def dat_menu_lenh(self, lenh):
-        """Hiện các lệnh trong menu "/" của Telegram."""
         try:
             self.session.post(f"{self.base}/setMyCommands", timeout=30, data={
                 "commands": json.dumps([{"command": k, "description": v} for k, v in lenh.items()],
@@ -1206,7 +1331,6 @@ class Telegram:
             log(f"⚠️ Không đặt được menu lệnh: {self._an_token(e)}")
 
     def tai_anh(self, file_id):
-        """Tải bytes ảnh từ Telegram theo file_id."""
         r = self.session.get(f"{self.base}/getFile", params={"file_id": file_id}, timeout=30)
         r.raise_for_status()
         file_path = (r.json().get("result") or {}).get("file_path")
@@ -1219,7 +1343,7 @@ class Telegram:
 
 
 # =========================================================
-# NGHE LỆNH TỪ TELEGRAM (/tracuudiem ...)
+# NGHE LỆNH TỪ TELEGRAM
 # =========================================================
 
 MENU_LENH = {
@@ -1230,42 +1354,8 @@ MENU_LENH = {
     "captcha": "Nhận diện ký tự trong ảnh (gửi ảnh kèm /captcha)",
     "help": "Các lệnh của bot",
 }
-CHO_TOI_DA = 50             # giây cho mỗi lần long polling
-CAPTCHA_WEIGHTS = os.environ.get(
-    "CAPTCHA_WEIGHTS", str(Path(__file__).resolve().parent / "captcha_model.pt")
-)
-_CAPTCHA_CACHE = {}
-
-
-def _tai_model_captcha(weights_path=None):
-    """Nạp (và cache) model nhận diện ảnh từ captcha_model.py."""
-    try:
-        import torch
-        import captcha_model
-    except ImportError as e:
-        raise RuntimeError(f"Thiếu thư viện cho tính năng /captcha: {e}") from e
-
-    duong_dan = str(weights_path or CAPTCHA_WEIGHTS)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    key = (duong_dan, device)
-    if key not in _CAPTCHA_CACHE:
-        model = captcha_model.load_weights(captcha_model.CaptchaModel(), duong_dan, device=device)
-        _CAPTCHA_CACHE[key] = (captcha_model, model, device)
-    return _CAPTCHA_CACHE[key]
-
-
-def nhan_dien_anh_captcha(raw_bytes=None, image_path=None, weights_path=None):
-    """Nhận diện ký tự từ bytes ảnh hoặc đường dẫn file."""
-    mod, model, device = _tai_model_captcha(weights_path)
-    if raw_bytes is not None:
-        return mod.predict_captcha_bytes(raw_bytes, model, device=device)
-    if image_path is not None:
-        return mod.predict_captcha(image_path, model, device=device)
-    raise ValueError("Cần truyền raw_bytes hoặc image_path.")
-
-
+CHO_TOI_DA = 50
 def _lay_file_id_anh(msg):
-    """Lấy file_id ảnh từ photo hoặc document ảnh trong tin nhắn Telegram."""
     photos = msg.get("photo") or []
     if photos:
         return photos[-1].get("file_id")
@@ -1273,15 +1363,6 @@ def _lay_file_id_anh(msg):
     if (doc.get("mime_type") or "").startswith("image/"):
         return doc.get("file_id")
     return None
-
-
-def _xu_ly_anh_captcha(tg, file_id):
-    try:
-        raw = tg.tai_anh(file_id)
-        text, conf = nhan_dien_anh_captcha(raw_bytes=raw)
-        tg.tin(f"🔍 Kết quả dự đoán: {text or '(trống)'}\n📊 Độ tin cậy thấp nhất: {conf:.1%}")
-    except Exception as e:
-        tg.tin(f"❌ Không nhận diện được ảnh: {tg._an_token(e)}")   # lỗi tải ảnh có URL chứa token
 
 
 def tra_cuu_diem(tg, msv, password):
@@ -1297,24 +1378,23 @@ def tra_cuu_diem(tg, msv, password):
         return
     try:
         anh = ve_bang_diem(diem, tong_ket)
-    except Exception as e:                      # vẽ lỗi thì vẫn gửi bản chữ như cũ
+    except Exception as e:
         log(f"⚠️ Không vẽ được bảng điểm, gửi dạng chữ: {ngan_gon(e)}")
         anh = []
     if not anh:
         for tin in tin_diem(diem, tong_ket):
             tg.tin(tin)
         return
-    tom_tat = tin_diem(diem, tong_ket)[0].split("\n\n")[0]    # phần tổng quan GPA
+    tom_tat = tin_diem(diem, tong_ket)[0].split("\n\n")[0]
     for i, png in enumerate(anh):
         chu_thich = tom_tat if i == 0 else f"Bảng điểm (tiếp {i + 1}/{len(anh)})"
         if not tg.anh(png, chu_thich, ten_file="bang_diem.png"):
-            for tin in tin_diem(diem, tong_ket):           # gửi ảnh lỗi -> gửi chữ
+            for tin in tin_diem(diem, tong_ket):
                 tg.tin(tin)
             return
 
 
 def _dang_nhap_lenh(tg, msv, password, viec):
-    """Đăng nhập cho một lệnh. Lỗi thì nhắn lý do và trả None."""
     try:
         api = TluApi(msv, password)
         api.dang_nhap()
@@ -1327,7 +1407,6 @@ def _dang_nhap_lenh(tg, msv, password, viec):
 
 
 def tin_lich_thi_lenh(thi, ngay):
-    """Trả lời /lichthi: mọi môn chưa thi (kể cả môn chưa rõ ngày), sớm nhất trước."""
     sap_toi = [t for t in thi if con_lien_quan(t, ngay)]
     if not sap_toi:
         return "📝 Chưa có lịch thi nào sắp tới trên web trường."
@@ -1340,7 +1419,6 @@ def tra_cuu_lich_thi(tg, msv, password):
         return
     try:
         hk = api.get(API_HOC_KY)
-        # state chỉ để dùng lại kết quả đã lưu khi 1 đợt thi lỗi; lệnh không ghi state.
         thi, _, so_loi = lay_lich_thi(api, hk, hom_nay(), doc_state())
     except Exception as e:
         tg.tin(f"❌ Không tra cứu được lịch thi (web trường đang lỗi?): {ngan_gon(e)}")
@@ -1374,22 +1452,14 @@ def xu_ly_lenh(tg, lenh, msv, password):
     elif lenh == "hocphi":
         tra_cuu_hoc_phi(tg, msv, password)
     elif lenh == "lichhoc":
-        # Chạy đúng như tin buổi sáng (gửi cả khi hôm nay đã báo). Worker thì gọi thẳng run_bot.yml
-        # để trạng thái (lịch thi đã báo, ngày đã báo...) được lưu lại.
         main(["auto", "homnay"])
     elif lenh == "captcha":
         tg.tin("📷 Hãy gửi ảnh (hoặc ảnh kèm chú thích /captcha) để tôi nhận diện thử.")
-    else:   # /start, /help và lệnh lạ
+    else:
         tg.tin("🤖 Các lệnh:\n" + "\n".join(f"/{k} - {v}" for k, v in MENU_LENH.items()))
 
 
 def nghe_lenh(tg, msv, password, so_giay=None):
-    """
-    Nhận và trả lời lệnh gửi tới bot.
-    so_giay = None: chạy mãi (máy tính/VPS). so_giay = N: xử lý lệnh đang chờ, nghe thêm N giây rồi
-    thoát (dùng cho GitHub Actions; Telegram giữ tin chưa xử lý 24 giờ nên lần chạy sau vẫn trả lời).
-    CHỈ trả lời đúng chat TELE_CHAT_ID: người lạ tìm thấy bot cũng không xem được điểm của bạn.
-    """
     tg.dat_menu_lenh(MENU_LENH)
     het_gio = None if so_giay is None else time.monotonic() + so_giay
     offset = None
@@ -1412,18 +1482,19 @@ def nghe_lenh(tg, msv, password, so_giay=None):
             file_id = _lay_file_id_anh(msg)
             if file_id and (cho_anh_captcha or chu.lower().startswith("/captcha")):
                 cho_anh_captcha = False
-                _xu_ly_anh_captcha(tg, file_id)
+                from captcha_bot import xu_ly_anh_captcha
+                xu_ly_anh_captcha(tg, file_id)
                 continue
             if chu.startswith("/"):
-                ten = chu.split()[0][1:].split("@")[0].lower()   # "/tracuudiem@TenBot" -> "tracuudiem"
+                ten = chu.split()[0][1:].split("@")[0].lower()
                 cho_anh_captcha = (ten == "captcha")
                 lenh.append(ten)
-        for ten in dict.fromkeys(lenh):      # bấm 1 lệnh nhiều lần lúc bot tắt -> chỉ trả lời 1 lần
+        for ten in dict.fromkeys(lenh):
             xu_ly_lenh(tg, ten, msv, password)
         if het_gio is not None and time.monotonic() >= het_gio:
             break
     if offset is not None:
-        tg.cap_nhat(offset, 0)               # xác nhận đã xử lý, lần chạy sau không trả lời lại
+        tg.cap_nhat(offset, 0)
     log("🏁 Xong!")
     return 0
 
@@ -1433,7 +1504,6 @@ def nghe_lenh(tg, msv, password, so_giay=None):
 # =========================================================
 
 def chay_nghe_lenh(argv):
-    """python bot_telegram.py lenh [số giây]"""
     token, chat_id = os.environ.get("TELE_BOT_TOKEN"), os.environ.get("TELE_CHAT_ID")
     msv, password = os.environ.get("MSV"), os.environ.get("PASS_TRUONG")
     if not all((token, chat_id, msv, password)):
@@ -1447,11 +1517,6 @@ def chay_nghe_lenh(argv):
 
 
 def chay_lenh_ngay(argv):
-    """
-    python bot_telegram.py chay tracuudiem
-    Trả lời NGAY một lệnh, không cần nghe getUpdates. Dùng khi Telegram gửi lệnh qua webhook
-    (Cloudflare Worker trong thư mục worker/) và Worker gọi workflow tra_cuu_diem.yml.
-    """
     token, chat_id = os.environ.get("TELE_BOT_TOKEN"), os.environ.get("TELE_CHAT_ID")
     msv, password = os.environ.get("MSV"), os.environ.get("PASS_TRUONG")
     if not all((token, chat_id, msv, password)):
@@ -1464,19 +1529,9 @@ def chay_lenh_ngay(argv):
 
 
 def chay_thu_captcha(argv):
-    """python bot_telegram.py captcha <duong_dan_anh> [duong_dan_weights]"""
-    if not argv:
-        log("❌ Cách dùng: python bot_telegram.py captcha <duong_dan_anh> [duong_dan_weights]")
-        return 1
-    image_path = argv[0]
-    weights_path = argv[1] if len(argv) > 1 else None
-    try:
-        text, conf = nhan_dien_anh_captcha(image_path=image_path, weights_path=weights_path)
-    except Exception as e:
-        log(f"❌ Lỗi nhận diện ảnh: {ngan_gon(e)}")
-        return 1
-    log(f"🔍 Kết quả: {text or '(trống)'} (độ tin cậy thấp nhất: {conf:.1%})")
-    return 0
+    """python bot_telegram.py captcha <duong_dan_anh> [duong_dan_weights] (xem captcha_bot.py)"""
+    from captcha_bot import chay_thu_captcha as _chay
+    return _chay(argv)
 
 
 def main(argv):
@@ -1488,7 +1543,6 @@ def main(argv):
         return chay_thu_captcha(argv[1:])
     yeu_cau = argv[0] if argv else "auto"
     ngay_bao = argv[1] if len(argv) > 1 else "auto"
-    # "ngay" = NGÀY ĐƯỢC BÁO: chạy buổi tối thì báo trước lịch ngày mai, chạy buổi sáng thì báo hôm nay.
     bao_mai = ngay_bao == "ngaymai" or (ngay_bao != "homnay" and datetime.now(VN_TZ).hour >= GIO_BAO_NGAY_MAI)
     ngay = hom_nay() + timedelta(days=1 if bao_mai else 0)
     nhan = "ngày mai" if bao_mai else "hôm nay"
@@ -1511,18 +1565,14 @@ def main(argv):
         return 1
 
     state = doc_state()
-    loi = []          # (mục, lỗi) để báo ở cuối
+    loi = []
 
-    # Workflow có nhiều mốc cron (dự phòng khi GitHub chạy trễ / web trường lỗi).
-    # Lần chạy theo lịch nào đã báo xong ngày này bằng dữ liệu mới thì các lần sau bỏ qua.
     da_bao_ngay = state.get("da_bao_ngay") if isinstance(state.get("da_bao_ngay"), list) else []
-    # Lần chạy tự động = cron của GitHub, hoặc dịch vụ hẹn giờ ngoài gọi kèm tu_dong=true.
     tu_dong = os.environ.get("GITHUB_EVENT_NAME") == "schedule" or os.environ.get("BOT_TU_DONG") == "1"
     if tu_dong and ngay.isoformat() in da_bao_ngay:
         log(f"⏭️ Đã báo lịch {ngay:%d/%m} ở lần chạy trước, bỏ qua.")
         return 0
 
-    # ---- Đăng nhập + học kỳ hiện tại
     api = hk = None
     try:
         api = TluApi(msv, password)
@@ -1531,13 +1581,12 @@ def main(argv):
         log(f"✅ Đăng nhập OK, học kỳ {hk.get('semesterName')}")
     except LoiDangNhap as e:
         tg.tin(f"❌ Bot lịch học: {e} Hãy cập nhật secret PASS_TRUONG.")
-        return 1          # dừng hẳn, không thử lại để tránh khóa tài khoản
+        return 1
     except Exception as e:
         loi.append(("Đăng nhập", e))
         api = None
 
     def lay(muc, ham, khoa_luu):
-        """Lấy 1 mục qua API, lỗi thì dùng bản đã lưu. Trả (dữ liệu hoặc None, là_dữ_liệu_mới)."""
         if api is not None:
             try:
                 du_lieu = ham()
@@ -1549,7 +1598,6 @@ def main(argv):
         da_luu = state.get(khoa_luu)
         return (da_luu["du_lieu"] if da_luu else None), False
 
-    # Mỗi mục độc lập: mục này lỗi không ảnh hưởng mục khác.
     buoi, buoi_moi = lay("Lịch học", lambda: lay_lich_hoc(api, hk), "lich_hoc")
     thi, thi_ok, thi_moi = None, set(), False
     if api is not None:
@@ -1557,7 +1605,7 @@ def main(argv):
             thi, thi_ok, so_loi = lay_lich_thi(api, hk, ngay, state)
             state["lich_thi"] = {"luc": datetime.now(VN_TZ).isoformat(timespec="minutes"), "du_lieu": thi}
             thi_moi = True
-            if so_loi and thu_hai:   # lỗi lẻ tẻ: chỉ báo vào thứ Hai cho đỡ phiền, ngày khác chỉ ghi log
+            if so_loi and thu_hai:
                 loi.append(("Lịch thi", RuntimeError(f"{so_loi} đợt thi không tải được (bot vẫn thử lại hằng ngày)")))
         except Exception as e:
             loi.append(("Lịch thi", e))
@@ -1570,8 +1618,6 @@ def main(argv):
         luc = datetime.fromisoformat(state["lich_hoc"]["luc"])
         ghi_chu = f"\n\n⚠️ Web trường đang lỗi, lịch lấy từ bản lưu lúc {luc:%H:%M %d/%m}."
 
-    # ---- 1. Ảnh thời khóa biểu cả tuần (mỗi ngày, cột của ngày được báo tô nổi).
-    #         Không vẽ/gửi được ảnh thì thứ Hai gửi bản chữ như cũ.
     if buoi is not None:
         da_gui_anh = False
         try:
@@ -1587,20 +1633,16 @@ def main(argv):
             if thi_sap_toi:
                 tg.tin(thi_sap_toi)
 
-    # ---- 2. Lịch của ngày được báo (kèm môn thi ngày đó)
     if buoi is not None:
         if tg.tin(tin_hom_nay(buoi, thi or [], ngay, nhan) + ghi_chu) and buoi_moi:
-            # Chỉ đánh dấu khi có dữ liệu MỚI; dùng bản lưu thì lần chạy dự phòng sau vẫn thử lại.
             state["da_bao_ngay"] = (da_bao_ngay + [ngay.isoformat()])[-7:]
 
-    # ---- 3. Lịch thi mới / thay đổi / bị gỡ (so với lần đã báo trước)
     if thi_moi:
         da_bao = state.get("thi_da_bao")
-        da_bao = da_bao if isinstance(da_bao, dict) else {}      # bỏ định dạng cũ
+        da_bao = da_bao if isinstance(da_bao, dict) else {}
         hien_tai = {t["id"]: t for t in thi if con_lien_quan(t, ngay)}
         moi = [t for i, t in hien_tai.items() if i not in da_bao]
         doi = [(da_bao[i], t) for i, t in hien_tai.items() if i in da_bao and so_sanh_thi(da_bao[i], t)]
-        # Chỉ coi là "bị gỡ" khi nguồn của môn đó tải THÀNH CÔNG lần này (tránh báo nhầm lúc web lỗi).
         go = [c for i, c in da_bao.items()
               if i not in hien_tai and c.get("nguon") in thi_ok and con_lien_quan(c, ngay)]
 
@@ -1614,19 +1656,16 @@ def main(argv):
                         + "\n\n".join(dong_thi(c) for c in go))
 
         if not phan or tg.tin("\n\n━━━━━━━━━━\n\n".join(phan)):
-            # Nhớ trạng thái mới; giữ lại môn có nguồn lỗi lần này để không báo "gỡ" nhầm.
             giu = {i: c for i, c in da_bao.items()
                    if i not in hien_tai and c.get("nguon") not in thi_ok and con_lien_quan(c, ngay)}
             state["thi_da_bao"] = {**giu, **hien_tai}
 
-    # ---- 4. Nhắc trước thi của ngày kế sau ngày được báo
     mai = (ngay + timedelta(days=1)).isoformat()
     thi_mai = [t for t in (thi or []) if t["ngay"] == mai]
     if thi_mai:
         tg.tin(f"⏰ {'NGÀY KIA' if bao_mai else 'NGÀY MAI'} THI {len(thi_mai)} MÔN:\n\n"
                + "\n\n".join(dong_thi(t) for t in thi_mai))
 
-    # ---- 5. Học phí: báo khi số còn phải đóng thay đổi; thứ Hai nhắc lại nếu còn nợ
     if hp_moi:
         truoc = state.get("hoc_phi_con_no")
         if truoc is None or round(truoc) != round(hp["con_no"]):
@@ -1640,7 +1679,6 @@ def main(argv):
 
     ghi_state(state)
 
-    # ---- 6. Báo lỗi (nếu có)
     if loi:
         if buoi is None:
             tg.tin("❌ Bot không lấy được lịch học và chưa có dữ liệu lưu.")

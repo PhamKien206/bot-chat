@@ -1,0 +1,8 @@
+# Thư viện thêm cho tính năng thử nghiệm /captcha (captcha_bot.py, captcha_model.py).
+# Bot chính KHÔNG cần file này: chỉ cài khi muốn train/thử model.
+#   pip install -r requirements-captcha.txt
+-r requirements.txt
+# Lấy bản torch chỉ chạy CPU (nhẹ hơn nhiều so với bản CUDA mặc định trên PyPI).
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.2
+numpy>=1.26
