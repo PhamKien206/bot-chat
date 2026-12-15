@@ -340,6 +340,7 @@ class TluApi:
     def _lay_request_verification_token(self):
         r = self._goi("GET", API_DANG_NHAP_MOI)
         r.raise_for_status()
+        self._html_trang_dang_nhap = r.text
         m = re.search(r'name=["\']__RequestVerificationToken["\'][^>]*value=["\']([^"\']+)["\']', r.text)
         if os.environ.get("TLU_CHAN_DOAN") == "1":
             # Chẩn đoán: in script đăng nhập (base64, chia dòng) rồi dừng, KHÔNG gửi form.
@@ -500,7 +501,18 @@ class TluApi:
     def _chan_doan_sau_dang_nhap(self, r):
         """In cấu trúc trang sau đăng nhập (đường dẫn, menu, script) rồi dừng."""
         log(f"DIAG POST {r.status_code} url={r.url} type={r.headers.get('Content-Type')} len={len(r.text)}")
-        log(f"DIAG POST body: {' '.join(r.text.split())[:600]}")
+        def chu(html):
+            html = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+            return [" ".join(t.split()) for t in re.split(r"<[^>]+>", html) if t.strip()]
+        truoc = set(chu(getattr(self, "_html_trang_dang_nhap", "")))
+        sau = chu(r.text)
+        log(f"DIAG POST giống trang GET: {r.text == getattr(self, '_html_trang_dang_nhap', None)}")
+        for t in sau:
+            if t not in truoc:
+                log(f"DIAG chữ mới: {t[:200]}")
+        for m in re.finditer(r'class="[^"]*(validation|error|alert|warning|msg)[^"]*"[^>]*>([^<]*)', r.text, re.I):
+            if m.group(2).strip():
+                log(f"DIAG thông báo: {' '.join(m.group(2).split())[:200]}")
         for duong in ("/", "/sinh-vien.html", "/SinhVien"):
             try:
                 rr = self._goi("GET", LOGIN_NEW_URL + duong)
