@@ -1580,9 +1580,11 @@ def main(argv):
         hk = api.get(API_HOC_KY)
         log(f"✅ Đăng nhập OK, học kỳ {hk.get('semesterName')}")
     except LoiDangNhap as e:
+        log(f"❌ Đăng nhập bị từ chối: {ngan_gon(e)}")
         tg.tin(f"❌ Bot lịch học: {e} Hãy cập nhật secret PASS_TRUONG.")
         return 1
     except Exception as e:
+        log(f"❌ Đăng nhập lỗi: {ngan_gon(e)}")
         loi.append(("Đăng nhập", e))
         api = None
 
