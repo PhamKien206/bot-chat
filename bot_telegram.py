@@ -80,6 +80,7 @@ API_GET_PRIVATE_KEY = f"{LOGIN_NEW_URL}/Common/GetPrivateKey"
 API_GET_CAPTCHA = f"{LOGIN_NEW_URL}/WebCommon/GetCaptcha"
 UID_MAC_DINH = os.environ.get("TLU_UID", "108")
 RETURN_URL_MAC_DINH = os.environ.get("TLU_RETURN_URL", "/")
+SO_LAN_THU_CAPTCHA = int(os.environ.get("TLU_SO_LAN_THU_CAPTCHA", "8"))
 
 try:
     import base64 as _b64
@@ -375,21 +376,6 @@ class TluApi:
         r = self._goi("GET", API_DANG_NHAP_MOI)
         r.raise_for_status()
         m = re.search(r'name=["\']__RequestVerificationToken["\'][^>]*value=["\']([^"\']+)["\']', r.text)
-        # Chẩn đoán: liệt kê form/trường input và script trên trang đăng nhập.
-        for f in re.findall(r"<form[^>]*>", r.text, re.I):
-            log(f"   ↳ [login mới] form: {f[:200]}")
-        for inp in re.findall(r"<input[^>]*>", r.text, re.I):
-            inp = re.sub(r'value=["\'][^"\']{20,}["\']', 'value="…"', inp)
-            log(f"   ↳ [login mới] input: {inp[:200]}")
-        for sc in re.findall(r'<script[^>]*src=["\']([^"\']+)', r.text, re.I):
-            log(f"   ↳ [login mới] script: {sc}")
-        for img in re.findall(r"<img[^>]*>", r.text, re.I):
-            if "aptcha" in img:
-                log(f"   ↳ [login mới] img: {img[:250]}")
-        for sc in re.findall(r"<script(?![^>]*src)[^>]*>(.*?)</script>", r.text, re.I | re.S):
-            for dong in sc.splitlines():
-                if re.search(r"aptcha|Password|GetPrivateKey|encrypt|pbkdf2|PBKDF2|AES", dong):
-                    log(f"   ↳ [login mới] js: {dong.strip()[:250]}")
         token = m.group(1) if m else ""
         if not token:
             token = self.s.cookies.get("__RequestVerificationToken") or ""
@@ -432,42 +418,30 @@ class TluApi:
                 "Cần có captcha_model.pt huấn luyện cho loại captcha mới."
             )
 
+    def _canh_bao_flash(self):
+        """Đọc rồi xoá cookie Flash.Warning (server ghi lý do từ chối đăng nhập vào đây)."""
+        from urllib.parse import unquote_plus
+        gia_tri = None
+        for c in list(self.s.cookies):
+            if c.name == "Flash.Warning":
+                gia_tri = unquote_plus(c.value or "")
+                self.s.cookies.clear(c.domain, c.path, c.name)
+        return gia_tri
+
+    @staticmethod
+    def _luu_captcha(captcha_bytes, nhan):
+        """Lưu captcha đã được server xác nhận đúng (tên file = nhãn) để train thêm sau này."""
+        try:
+            thu_muc = STATE_DIR / "captcha_dung"
+            thu_muc.mkdir(parents=True, exist_ok=True)
+            if len(list(thu_muc.iterdir())) < 1000:
+                (thu_muc / f"{nhan}_{int(time.time())}.jpg").write_bytes(captcha_bytes)
+        except Exception:
+            pass
+
     def _dang_nhap_moi(self):
         if not CO_CRYPTO:
             raise RuntimeError("Thiếu thư viện cryptography. Cài: pip install cryptography")
-
-        token_csrf = self._lay_request_verification_token()
-        log("✅ [login mới] Đã lấy __RequestVerificationToken")
-
-        key_server = self._lay_key_server()
-        log(f"✅ [login mới] Đã lấy key server (độ dài {len(key_server)})")
-
-        captcha_bytes = self._lay_captcha()
-        log(f"   ↳ [login mới] captcha b64: {_b64.b64encode(captcha_bytes).decode()}")
-        log("✅ [login mới] Đã tải ảnh captcha")
-
-        captcha_text = self._giai_captcha(captcha_bytes)
-        log(f"✅ [login mới] Captcha giải được: {captcha_text!r}")
-
-        password_enc = ma_hoa_mat_khau(self.password, key_server)
-        log("✅ [login mới] Đã mã hóa mật khẩu (PBKDF2+AES-CBC+Base64)")
-
-        form_data = {
-            "UserName": self.msv,
-            "Password": password_enc,
-            "Captcha": captcha_text,
-            "__RequestVerificationToken": token_csrf,
-            "UID": UID_MAC_DINH,
-            "SSOData": "",
-            "ReturnUrl": RETURN_URL_MAC_DINH,
-        }
-
-        host = urlparse(API_DANG_NHAP_MOI).hostname or "sv.tlu.edu.vn"
-        if not self.s.cookies.get("__RequestVerificationToken"):
-            try:
-                self.s.cookies.set("__RequestVerificationToken", token_csrf, domain=host)
-            except Exception:
-                pass
 
         headers = {
             "X-Requested-With": "XMLHttpRequest",
@@ -475,32 +449,55 @@ class TluApi:
             "Referer": API_DANG_NHAP_MOI,
             "Origin": LOGIN_NEW_URL,
         }
-        r = self._goi("POST", API_DANG_NHAP_MOI, data=form_data, headers=headers)
+        host = urlparse(API_DANG_NHAP_MOI).hostname or "sv.tlu.edu.vn"
 
-        if r.status_code in (400, 401, 403):
-            than = " ".join(r.text.split())[:200]
-            raise LoiDangNhap(f"Sai MSV/mật khẩu/captcha hoặc bị từ chối ({r.status_code}): {than}")
-        r.raise_for_status()
+        # Captcha đoán sai thì server chỉ báo "Mã bảo vệ không hợp lệ" (chưa kiểm tra mật khẩu),
+        # nên thử lại với captcha mới. Sai mật khẩu thì dừng ngay để tránh bị khoá tài khoản.
+        for lan in range(1, SO_LAN_THU_CAPTCHA + 1):
+            token_csrf = self._lay_request_verification_token()
+            key_server = self._lay_key_server()
+            captcha_bytes = self._lay_captcha()
+            captcha_text = self._giai_captcha(captcha_bytes)
+            password_enc = ma_hoa_mat_khau(self.password, key_server)
+
+            form_data = {
+                "UserName": self.msv,
+                "Password": password_enc,
+                "Captcha": captcha_text,
+                "__RequestVerificationToken": token_csrf,
+                "UID": UID_MAC_DINH,
+                "SSOData": "",
+                "ReturnUrl": RETURN_URL_MAC_DINH,
+            }
+            if not self.s.cookies.get("__RequestVerificationToken"):
+                try:
+                    self.s.cookies.set("__RequestVerificationToken", token_csrf, domain=host)
+                except Exception:
+                    pass
+
+            self._canh_bao_flash()
+            r = self._goi("POST", API_DANG_NHAP_MOI, data=form_data, headers=headers)
+            if r.status_code in (400, 401, 403):
+                than = " ".join(r.text.split())[:200]
+                raise LoiDangNhap(f"Sai MSV/mật khẩu/captcha hoặc bị từ chối ({r.status_code}): {than}")
+            r.raise_for_status()
+
+            canh_bao = self._canh_bao_flash()
+            if canh_bao and re.search(r"mã bảo vệ|captcha", canh_bao, re.I):
+                log(f"⚠️ [login mới] Lần {lan}/{SO_LAN_THU_CAPTCHA}: captcha {captcha_text!r} sai, thử lại.")
+                continue
+            if canh_bao:
+                raise LoiDangNhap(f"Server báo lỗi: {canh_bao}")
+            log(f"✅ [login mới] Captcha {captcha_text!r} được chấp nhận (lần {lan}).")
+            self._luu_captcha(captcha_bytes, captcha_text)
+            break
+        else:
+            raise RuntimeError(f"Đoán sai captcha {SO_LAN_THU_CAPTCHA} lần liên tiếp.")
 
         try:
             js = r.json()
         except ValueError:
             js = {}
-
-        # Chẩn đoán: in phản hồi nhưng che giá trị token/khóa.
-        if isinstance(js, dict) and js:
-            tom_tat = {k: (v if not re.search(r"token|key|pass", k, re.I) else "***")
-                       for k, v in js.items()}
-            log(f"   ↳ [login mới] HTTP {r.status_code} JSON: {ngan_gon(json.dumps(tom_tat, ensure_ascii=False))}")
-        else:
-            log(f"   ↳ [login mới] HTTP {r.status_code} {r.headers.get('Content-Type', '')} | "
-                f"url cuối={r.url} | {' '.join(r.text.split())[:200]}")
-        log(f"   ↳ [login mới] cookie: {sorted({c.name + '@' + c.domain for c in self.s.cookies})}")
-        canh_bao = self.s.cookies.get("Flash.Warning")
-        if canh_bao:
-            from urllib.parse import unquote_plus
-            log(f"   ↳ [login mới] Flash.Warning: {ngan_gon(unquote_plus(canh_bao))}")
-
         if isinstance(js, dict):
             ok = js.get("success", js.get("Success", js.get("isSuccess")))
             if ok is False or js.get("error") or js.get("Error"):
@@ -510,10 +507,11 @@ class TluApi:
                      or js.get("AccessToken") or js.get("Token"))
             if token:
                 self.s.headers["Authorization"] = f"Bearer {token}"
+        else:
+            log(f"   ↳ [login mới] Phản hồi: HTTP {r.status_code} | url cuối={r.url}")
 
-        # Trang đăng nhập mới trả 200 cả khi sai captcha, và cookie phiên của sv.tlu.edu.vn
-        # chưa chắc dùng được cho API dữ liệu ở BASE_URL. Chỉ coi là đăng nhập được khi
-        # gọi thử một API cần đăng nhập thành công.
+        # Cookie phiên của sv.tlu.edu.vn chưa chắc dùng được cho API dữ liệu ở BASE_URL.
+        # Chỉ coi là đăng nhập được khi gọi thử một API cần đăng nhập thành công.
         self._kiem_tra_phien()
         cach = "token Bearer" if "Authorization" in self.s.headers else "cookie phiên"
         log(f"✅ [login mới] Đăng nhập OK ({cach}).")
