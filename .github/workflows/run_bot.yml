@@ -25,6 +25,11 @@ on:
         type: choice
         default: auto
         options: [auto, homnay, ngaymai]
+      dang_nhap:
+        description: 'cu = OAuth sinhvien1.tlu.edu.vn; moi = form + captcha tại sv.tlu.edu.vn'
+        type: choice
+        default: cu
+        options: [cu, moi]
 
 # Không cho 2 lần chạy chồng nhau (vd: bấm tay đúng lúc cron chạy).
 concurrency:
@@ -48,7 +53,12 @@ jobs:
           cache: pip
 
       - name: Cài thư viện
-        run: pip install -r requirements.txt
+        run: |
+          if [ "${{ inputs.dang_nhap }}" = "moi" ]; then
+            pip install -r requirements-captcha.txt
+          else
+            pip install -r requirements.txt
+          fi
 
       # Bản lưu lịch (dùng khi web trường lỗi), lịch thi đã báo, học phí lần trước.
       # Bot chạy mỗi ngày nên cache luôn được dùng, không bị GitHub xóa.
@@ -66,6 +76,7 @@ jobs:
           MSV: ${{ secrets.MSV }}
           PASS_TRUONG: ${{ secrets.PASS_TRUONG }}
           BOT_TU_DONG: ${{ inputs.tu_dong && '1' || '' }}
+          TLU_LOGIN_MODE: ${{ inputs.dang_nhap || 'cu' }}
         run: python bot_telegram.py "${{ inputs.che_do || 'auto' }}" "${{ inputs.ngay_bao || 'auto' }}"
 
       - name: Lưu trạng thái
