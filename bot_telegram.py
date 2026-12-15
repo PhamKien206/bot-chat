@@ -376,6 +376,17 @@ class TluApi:
         r = self._goi("GET", API_DANG_NHAP_MOI)
         r.raise_for_status()
         m = re.search(r'name=["\']__RequestVerificationToken["\'][^>]*value=["\']([^"\']+)["\']', r.text)
+        if os.environ.get("TLU_CHAN_DOAN") == "1":
+            # Chẩn đoán: in script đăng nhập (base64, chia dòng) rồi dừng, KHÔNG gửi form.
+            for sc in re.findall(r"<script(?![^>]*src)[^>]*>(.*?)</script>", r.text, re.I | re.S):
+                if "GetPrivateKey" in sc:
+                    ma = _b64.b64encode(sc.encode()).decode()
+                    for i in range(0, len(ma), 4000):
+                        log(f"JSDUMP {ma[i:i + 4000]}")
+            for duong in ("/Content/login/js/aes.js", "/Content/login/js/pbkdf2.js"):
+                rr = self._goi("GET", LOGIN_NEW_URL + duong)
+                log(f"JSFILE {duong} {len(rr.content)} byte | {' '.join(rr.text.split())[:300]}")
+            raise RuntimeError("Chế độ chẩn đoán: dừng trước khi gửi form đăng nhập.")
         token = m.group(1) if m else ""
         if not token:
             token = self.s.cookies.get("__RequestVerificationToken") or ""
