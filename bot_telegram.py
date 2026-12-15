@@ -468,6 +468,8 @@ class TluApi:
         # Captcha đoán sai thì server chỉ báo "Mã bảo vệ không hợp lệ" (chưa kiểm tra mật khẩu),
         # nên thử lại với captcha mới. Sai mật khẩu thì dừng ngay để tránh bị khoá tài khoản.
         for lan in range(1, SO_LAN_THU_CAPTCHA + 1):
+            # Mỗi lần thử dùng phiên mới: sau 1 lần sai captcha, phiên cũ không đăng nhập được nữa.
+            self.s.cookies.clear()
             token_csrf = self._lay_request_verification_token()
             key_server = self._lay_key_server()
             captcha_bytes = self._lay_captcha()
@@ -553,10 +555,8 @@ class TluApi:
                 log(f"DIAG {ten} script {sc}")
 
         cau_truc("dashboard", r.text)
-        for m in re.finditer(r"PortalSession", r.text):
-            doan = r.text[max(0, m.start() - 1200): m.end() + 600]
-            doan = re.sub(r"\d{5,}", "#####", " ".join(doan.split()))
-            log(f"DIAG portal: {doan}")
+        for m in re.finditer(r"initialPendingKey\s*=", r.text):
+            log(f"DIAG pending decl: {' '.join(r.text[m.start(): m.end() + 60].split())[:30]}…")
         self._dashboard_html = r.text
         raise RuntimeError("Chế độ chẩn đoán sau đăng nhập: dừng.")
 
