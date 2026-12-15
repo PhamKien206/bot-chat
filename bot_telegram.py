@@ -509,7 +509,11 @@ class TluApi:
             if not self.s.cookies.get("ASC.AUTH"):
                 # Không có cookie đăng nhập: server trả lại trang đăng nhập (thường là captcha sai
                 # nhưng không kèm cảnh báo). Thử lại với captcha mới.
-                log(f"⚠️ [login mới] Lần {lan}/{SO_LAN_THU_CAPTCHA}: chưa vào được (captcha {captcha_text!r}), thử lại.")
+                try:
+                    kieu = f"JSON {sorted(r.json())}" if isinstance(r.json(), dict) else "JSON"
+                except ValueError:
+                    kieu = f"HTML {len(r.text)} byte, pending={'initialPendingKey = \'\'' not in r.text}"
+                log(f"⚠️ [login mới] Lần {lan}/{SO_LAN_THU_CAPTCHA}: chưa vào được (captcha {captcha_text!r}; {kieu}), thử lại.")
                 continue
             log(f"✅ [login mới] Đăng nhập được với captcha {captcha_text!r} (lần {lan}).")
             self._luu_captcha(captcha_bytes, captcha_text)
@@ -577,7 +581,17 @@ class TluApi:
         (out / "trang.bin").write_bytes(len(ek).to_bytes(2, "big") + ek + nonce
                                         + AESGCM(k).encrypt(nonce, buf.getvalue(), None))
         log(f"DIAG đã mã hoá {len(trang)} trang vào .diag/trang.bin")
+        self.dang_xuat()
         raise RuntimeError("Chế độ chẩn đoán sau đăng nhập: dừng.")
+
+    def dang_xuat(self):
+        """Đăng xuất sv.tlu.edu.vn để không để phiên treo (lần sau khỏi phải xác nhận thiết bị khác)."""
+        if LOGIN_MODE == "moi" and self.s.cookies.get("ASC.AUTH"):
+            try:
+                self._goi("GET", f"{LOGIN_NEW_URL}/SinhVien/Logout")
+                log("👋 [login mới] Đã đăng xuất.")
+            except Exception as e:
+                log(f"⚠️ Không đăng xuất được: {ngan_gon(e)}")
 
     def _kiem_tra_phien(self):
         r = self._goi("GET", API_HOC_KY)
