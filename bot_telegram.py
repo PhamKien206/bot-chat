@@ -567,6 +567,13 @@ class TluApi:
             ("lich_2.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan", {"pNgayHienTai": ngay_ms, "pLoaiLich": "2"}),
             ("camthi_1.html", "POST", "/SinhVien/GetDsCamThi", {"pNgayHienTai": ngay_ms, "pLoaiLich": "1"}),
             ("ket_qua.html", "GET", "/ket-qua-hoc-tap.html", None),
+            ("cong_no.html", "GET", "/cong-no-sinh-vien.html", None),
+            ("tien_do.html", "GET", "/lich-theo-tien-do.html", None),
+            ("phieu_thu.html", "GET", "/phieu-thu-tong-hop.html", None),
+        ) + tuple(
+            (f"lich_tuan_{t}.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan",
+             {"pNgayHienTai": (datetime.now(VN_TZ) - timedelta(weeks=t)).strftime("%d/%m/%Y"), "pLoaiLich": "1"})
+            for t in (1, 2, 3, 5, 8)
         ):
             try:
                 rr = self._goi(method, LOGIN_NEW_URL + duong, data=data,
