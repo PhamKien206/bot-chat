@@ -31,9 +31,10 @@ on:
         default: cu
         options: [cu, moi]
       chan_doan:
-        description: 'Chỉ chẩn đoán trang đăng nhập mới (không gửi form)'
-        type: boolean
-        default: false
+        description: '0 = chạy bình thường; 1 = xem trang đăng nhập (không gửi form); 2 = xem trang sau đăng nhập'
+        type: choice
+        default: '0'
+        options: ['0', '1', '2']
 
 # Không cho 2 lần chạy chồng nhau (vd: bấm tay đúng lúc cron chạy).
 concurrency:
@@ -81,7 +82,7 @@ jobs:
           PASS_TRUONG: ${{ secrets.PASS_TRUONG }}
           BOT_TU_DONG: ${{ inputs.tu_dong && '1' || '' }}
           TLU_LOGIN_MODE: ${{ inputs.dang_nhap || 'cu' }}
-          TLU_CHAN_DOAN: ${{ inputs.chan_doan && '1' || '' }}
+          TLU_CHAN_DOAN: ${{ inputs.chan_doan || '0' }}
         run: python bot_telegram.py "${{ inputs.che_do || 'auto' }}" "${{ inputs.ngay_bao || 'auto' }}"
 
       - name: Lưu trạng thái

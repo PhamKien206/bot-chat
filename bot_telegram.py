@@ -489,11 +489,36 @@ class TluApi:
         else:
             log(f"   ↳ [login mới] Phản hồi: HTTP {r.status_code} | url cuối={r.url}")
 
+        if os.environ.get("TLU_CHAN_DOAN") == "2":
+            self._chan_doan_sau_dang_nhap(r)
         # Cookie phiên của sv.tlu.edu.vn chưa chắc dùng được cho API dữ liệu ở BASE_URL.
         # Chỉ coi là đăng nhập được khi gọi thử một API cần đăng nhập thành công.
         self._kiem_tra_phien()
         cach = "token Bearer" if "Authorization" in self.s.headers else "cookie phiên"
         log(f"✅ [login mới] Đăng nhập OK ({cach}).")
+
+    def _chan_doan_sau_dang_nhap(self, r):
+        """In cấu trúc trang sau đăng nhập (đường dẫn, menu, script) rồi dừng."""
+        log(f"DIAG POST {r.status_code} url={r.url} type={r.headers.get('Content-Type')} len={len(r.text)}")
+        log(f"DIAG POST body: {' '.join(r.text.split())[:600]}")
+        for duong in ("/", "/sinh-vien.html", "/SinhVien"):
+            try:
+                rr = self._goi("GET", LOGIN_NEW_URL + duong)
+            except Exception as e:
+                log(f"DIAG GET {duong} lỗi {ngan_gon(e)}")
+                continue
+            log(f"DIAG GET {duong} -> {rr.status_code} url={rr.url} len={len(rr.text)}")
+            m = re.search(r"<title>(.*?)</title>", rr.text, re.S | re.I)
+            log(f"DIAG   title: {m.group(1).strip() if m else ''}")
+            links = sorted(set(re.findall(r'href=["\']([^"\'#][^"\']*)["\']', rr.text)))
+            for l in links:
+                if not re.search(r"\.(css|png|jpg|ico|svg|woff)", l, re.I):
+                    log(f"DIAG   href {l}")
+            for u in sorted(set(re.findall(r'url\s*:\s*["\']([^"\']+)["\']', rr.text))):
+                log(f"DIAG   ajax {u}")
+            for sc in sorted(set(re.findall(r'<script[^>]*src=["\']([^"\']+)', rr.text, re.I))):
+                log(f"DIAG   script {sc}")
+        raise RuntimeError("Chế độ chẩn đoán sau đăng nhập: dừng.")
 
     def _kiem_tra_phien(self):
         r = self._goi("GET", API_HOC_KY)
