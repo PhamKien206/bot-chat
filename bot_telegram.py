@@ -80,6 +80,8 @@ API_GET_PRIVATE_KEY = f"{LOGIN_NEW_URL}/Common/GetPrivateKey"
 API_GET_CAPTCHA = f"{LOGIN_NEW_URL}/WebCommon/GetCaptcha"
 UID_MAC_DINH = os.environ.get("TLU_UID", "108")
 RETURN_URL_MAC_DINH = os.environ.get("TLU_RETURN_URL", "/")
+UA_TRINH_DUYET = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 SO_LAN_THU_CAPTCHA = int(os.environ.get("TLU_SO_LAN_THU_CAPTCHA", "8"))
 
 try:
@@ -423,7 +425,10 @@ class TluApi:
         if not CO_CRYPTO:
             raise RuntimeError("Thiếu thư viện cryptography. Cài: pip install cryptography")
 
+        # Giả lập trình duyệt như khi bấm nút Đăng nhập (jQuery AJAX).
+        self.s.headers["User-Agent"] = UA_TRINH_DUYET
         headers = {
+            "Accept": "*/*",
             "X-Requested-With": "XMLHttpRequest",
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
             "Referer": API_DANG_NHAP_MOI,
@@ -447,7 +452,8 @@ class TluApi:
                 "__RequestVerificationToken": token_csrf,
                 "UID": UID_MAC_DINH,
                 "SSOData": "",
-                "ReturnUrl": RETURN_URL_MAC_DINH,
+                # jquery.unobtrusive-ajax gửi thêm trường này; ReturnUrl không có name nên trình duyệt không gửi.
+                "X-Requested-With": "XMLHttpRequest",
             }
             if not self.s.cookies.get("__RequestVerificationToken"):
                 try:
@@ -506,6 +512,9 @@ class TluApi:
             return [" ".join(t.split()) for t in re.split(r"<[^>]+>", html) if t.strip()]
         truoc = set(chu(getattr(self, "_html_trang_dang_nhap", "")))
         sau = chu(r.text)
+        for f in re.findall(r"<form[^>]*>", getattr(self, "_html_trang_dang_nhap", ""), re.I):
+            log(f"DIAG form: {f}")
+        log(f"DIAG tên cookie: {sorted(c.name for c in self.s.cookies)}")
         log(f"DIAG POST giống trang GET: {r.text == getattr(self, '_html_trang_dang_nhap', None)}")
         for t in sau:
             if t not in truoc:
