@@ -505,12 +505,17 @@ class TluApi:
                 continue
             if canh_bao:
                 raise LoiDangNhap(f"Server báo lỗi: {canh_bao}")
-            log(f"✅ [login mới] Captcha {captcha_text!r} được chấp nhận (lần {lan}).")
-            self._luu_captcha(captcha_bytes, captcha_text)
             r = self._xac_nhan_phien(r) or r
+            if not self.s.cookies.get("ASC.AUTH"):
+                # Không có cookie đăng nhập: server trả lại trang đăng nhập (thường là captcha sai
+                # nhưng không kèm cảnh báo). Thử lại với captcha mới.
+                log(f"⚠️ [login mới] Lần {lan}/{SO_LAN_THU_CAPTCHA}: chưa vào được (captcha {captcha_text!r}), thử lại.")
+                continue
+            log(f"✅ [login mới] Đăng nhập được với captcha {captcha_text!r} (lần {lan}).")
+            self._luu_captcha(captcha_bytes, captcha_text)
             break
         else:
-            raise RuntimeError(f"Đoán sai captcha {SO_LAN_THU_CAPTCHA} lần liên tiếp.")
+            raise RuntimeError(f"Không đăng nhập được sau {SO_LAN_THU_CAPTCHA} lần liên tiếp.")
 
         try:
             js = r.json()
