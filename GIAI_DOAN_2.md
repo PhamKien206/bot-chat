@@ -86,6 +86,8 @@ Mọi API trả **HTML** (không phải JSON). Mã học kỳ (`pIdDot`): 11=1_2
    `LOGIN_MODE == "moi"` dùng lớp mới; bỏ `_kiem_tra_phien` gọi API cũ.
 4. Đổi mặc định sang mới: `run_bot.yml` và `tra_cuu_diem.yml` đặt `TLU_LOGIN_MODE=moi` + cài
    `requirements-captcha.txt` cho cả lịch cron.
+   **Giữ nguyên chế độ cũ** (`cu`, sinhvien1, `TLU_BASE_URL`...) trong code và workflow để quay lại khi
+   cần; chỉ xoá web cũ khi chủ repo yêu cầu rõ (vd trường đóng sinhvien1 vĩnh viễn).
 5. Dọn: gỡ chế độ chẩn đoán (`TLU_CHAN_DOAN`, `_chan_doan_sau_dang_nhap`, `diag_pubkey.pem`, bước
    upload artifact) khi không cần nữa; cập nhật README.
 6. Nếu tỉ lệ captcha tụt (log `⚠️ [login mới] ... sai`), train thêm: ảnh bot đã đăng nhập được được
