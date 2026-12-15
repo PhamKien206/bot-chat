@@ -131,57 +131,22 @@ class LoiDangNhap(Exception):
 # MÃ HÓA MẬT KHẨU CHO ĐĂNG NHẬP MỚI
 # =========================================================
 
-def _giai_key_server(key_text):
-    """Key từ /Common/GetPrivateKey có thể là hex, base64 hoặc chuỗi thuần."""
-    key_text = (key_text or "").strip()
-    if not key_text:
-        raise RuntimeError("Key server rỗng.")
-    # Thử hex
-    try:
-        b = bytes.fromhex(key_text)
-        if len(b) >= 8:
-            return b
-    except ValueError:
-        pass
-    # Thử base64
-    try:
-        padded = key_text + "=" * (-len(key_text) % 4)
-        b = _b64.b64decode(padded)
-        if len(b) >= 8:
-            return b
-    except Exception:
-        pass
-    # Fallback: dùng trực tiếp chuỗi
-    return key_text.encode("utf-8")
+# Theo script đăng nhập của sv.tlu.edu.vn (hàm PMTEncryptData, dùng CryptoJS 3.1.2):
+#   key = PBKDF2(chuỗi key server, salt="CryptographyPMT-EMS", 1000 vòng, SHA1 mặc định, 16 byte)
+#   Password = Base64(AES-128-CBC(mật khẩu, key, IV cố định, PKCS7))  (chỉ ciphertext)
+MUOI_PBKDF2 = b"CryptographyPMT-EMS"
+IV_CO_DINH = bytes.fromhex("e84ad660c4721ae0e84ad660c4721ae0")
 
 
 def ma_hoa_mat_khau(password, key_server_text):
-    """
-    Mã hóa mật khẩu theo mô tả:
-      - PBKDF2 1000 vòng (HMAC-SHA256) với salt = key server
-      - AES-CBC (256-bit) với key dẫn xuất, IV ngẫu nhiên 16 byte
-      - Kết quả: Base64(IV + ciphertext)  (mô phỏng CryptoJS iv.concat(ciphertext))
-    """
     if not CO_CRYPTO:
         raise RuntimeError("Thiếu thư viện cryptography. Cài: pip install cryptography")
-
-    salt = _giai_key_server(key_server_text)
-    key_aes = _hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt,
-        1000,
-        dklen=32,
-    )
-    iv = _secrets.token_bytes(16)
-    cipher = _Cipher(_alg.AES(key_aes), _modes.CBC(iv), backend=_backend())
-    encryptor = cipher.encryptor()
-
+    key_aes = _hashlib.pbkdf2_hmac("sha1", (key_server_text or "").encode("utf-8"),
+                                   MUOI_PBKDF2, 1000, dklen=16)
     padder = _pad.PKCS7(_alg.AES.block_size).padder()
     padded = padder.update(password.encode("utf-8")) + padder.finalize()
-    ciphertext = encryptor.update(padded) + encryptor.finalize()
-
-    return _b64.b64encode(iv + ciphertext).decode("ascii")
+    enc = _Cipher(_alg.AES(key_aes), _modes.CBC(IV_CO_DINH), backend=_backend()).encryptor()
+    return _b64.b64encode(enc.update(padded) + enc.finalize()).decode("ascii")
 
 
 # =========================================================
@@ -395,10 +360,13 @@ class TluApi:
         return token
 
     def _lay_key_server(self):
-        r = self._goi("GET", API_GET_PRIVATE_KEY)
+        # Trang web gửi kèm salt = mã sinh viên (GetPrivateKey(..., 'UserName')).
+        r = self._goi("GET", API_GET_PRIVATE_KEY, params={"salt": self.msv})
         r.raise_for_status()
         try:
             js = r.json()
+            if isinstance(js, str):
+                return js
             if isinstance(js, dict):
                 for k in ("value", "Value", "key", "Key", "data", "Data"):
                     if js.get(k):
