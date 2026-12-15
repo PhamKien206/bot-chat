@@ -375,6 +375,14 @@ class TluApi:
         r = self._goi("GET", API_DANG_NHAP_MOI)
         r.raise_for_status()
         m = re.search(r'name=["\']__RequestVerificationToken["\'][^>]*value=["\']([^"\']+)["\']', r.text)
+        # Chẩn đoán: liệt kê form/trường input và script trên trang đăng nhập.
+        for f in re.findall(r"<form[^>]*>", r.text, re.I):
+            log(f"   ↳ [login mới] form: {f[:200]}")
+        for inp in re.findall(r"<input[^>]*>", r.text, re.I):
+            inp = re.sub(r'value=["\'][^"\']{20,}["\']', 'value="…"', inp)
+            log(f"   ↳ [login mới] input: {inp[:200]}")
+        for sc in re.findall(r'<script[^>]*src=["\']([^"\']+)', r.text, re.I):
+            log(f"   ↳ [login mới] script: {sc}")
         token = m.group(1) if m else ""
         if not token:
             token = self.s.cookies.get("__RequestVerificationToken") or ""
@@ -480,6 +488,10 @@ class TluApi:
             log(f"   ↳ [login mới] HTTP {r.status_code} {r.headers.get('Content-Type', '')} | "
                 f"url cuối={r.url} | {' '.join(r.text.split())[:200]}")
         log(f"   ↳ [login mới] cookie: {sorted({c.name + '@' + c.domain for c in self.s.cookies})}")
+        canh_bao = self.s.cookies.get("Flash.Warning")
+        if canh_bao:
+            from urllib.parse import unquote_plus
+            log(f"   ↳ [login mới] Flash.Warning: {ngan_gon(unquote_plus(canh_bao))}")
 
         if isinstance(js, dict):
             ok = js.get("success", js.get("Success", js.get("isSuccess")))
