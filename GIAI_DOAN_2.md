@@ -39,12 +39,13 @@
 
 ### Model captcha (`captcha_model.py`, `captcha_synth.py`)
 - CRNN + CTC, ảnh màu 112x36, ký tự `0-9A-Z`. Captcha trường luôn 4 ký tự.
-- Đạt **92,9%** (65/70) trên bộ test captcha thật (đã bỏ các ảnh quá khó khi gán nhãn).
+- Đạt **96,3%** (183/190) trên bộ test captcha thật (đã bỏ các ảnh quá khó khi gán nhãn).
 - Train: captcha tổng hợp (`captcha_synth.py`, cần font Windows `/mnt/c/Windows/Fonts`)
-  + 552 captcha thật đã gán nhãn. Lệnh:
-  `python captcha_model.py train --resume --steps 6000 --lr 8e-4 --real-every 2 --real <train> --test <test>`
+  + 552 captcha thật gán tay + 1036 captcha tự gán nhãn (model cũ đọc với độ tin ≥0,99). Lệnh:
+  `python captcha_model.py train --resume --steps 10000 --lr 5e-4 --real-every 2 --real <train_all> --test <test_all>`
 - Dữ liệu captcha đã gán nhãn + bản model 92,9% lưu **ngoài repo** trên máy:
-  `/mnt/d/GenAi/shedule/captcha_data/{train,test}/` (tên file = `NHÃN_cSỐ.jpg`).
+  `/mnt/d/GenAi/shedule/captcha_data/` (tên file = `NHÃN_xxx.jpg`): `train_all/` (1588), `test_all/` (190),
+  `raw/` (2000 ảnh chưa nhãn), bản model `captcha_model_96.3.pt`.
 
 ### Workflow `run_bot.yml`
 - Input `dang_nhap` (`cu`/`moi`, mặc định `cu`): `moi` thì cài `requirements-captcha.txt` (torch CPU)
