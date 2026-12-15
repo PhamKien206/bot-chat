@@ -13,10 +13,9 @@
   đều trống). Điểm và học phí thì đã có.
 - Vì vậy hiện tại: lịch chạy hằng ngày vẫn dùng đăng nhập **cũ** (`TLU_LOGIN_MODE=cu`, API
   `sinhvien1.tlu.edu.vn/education/...`). Phần đăng nhập mới đã xong, để sẵn ở nhánh `captcha-model`.
-- Từ 16/12/2026 **web cũ đã đóng**: bot chạy `cu` không đăng nhập được và tự dùng **bản lưu**
-  (`.bot_state/state.json` trong cache Actions, lưu lần cuối ngày 15/12/2026) để báo lịch học kỳ 1,
-  tin có dòng "⚠️ Web trường đang lỗi, lịch lấy từ bản lưu…". Điểm/học phí không cập nhật được nữa
-  cho tới khi chuyển sang cổng mới. **Đừng xoá cache `bot-state-*`** trên GitHub Actions.
+- Web cũ (sinhvien1) **hay đóng ban đêm, sáng mở lại**: lịch cron chạy buổi sáng (07:47, 09:17, 11:17 VN)
+  nên vẫn lấy được dữ liệu. Nếu lỡ gặp lúc web đóng, bot tự dùng **bản lưu** (`.bot_state/state.json`
+  trong cache Actions) và ghi "⚠️ Web trường đang lỗi, lịch lấy từ bản lưu…". Đừng xoá cache `bot-state-*`.
 
 ## Đã làm xong (nhánh `captcha-model`)
 
