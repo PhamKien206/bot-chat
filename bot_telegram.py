@@ -560,20 +560,17 @@ class TluApi:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
         ngay_ms = str(int(time.time() * 1000))
-        trang = {"dashboard.html": r.text}
+        tuan_truoc = str(int((time.time() - 21 * 86400) * 1000))
+        trang = {}
         for ten, method, duong, data in (
-            ("lich_tuan_page.html", "GET", "/lich-theo-tuan.html?pLoaiLich=1", None),
-            ("lich_1.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan", {"pNgayHienTai": ngay_ms, "pLoaiLich": "1"}),
-            ("lich_2.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan", {"pNgayHienTai": ngay_ms, "pLoaiLich": "2"}),
-            ("camthi_1.html", "POST", "/SinhVien/GetDsCamThi", {"pNgayHienTai": ngay_ms, "pLoaiLich": "1"}),
-            ("ket_qua.html", "GET", "/ket-qua-hoc-tap.html", None),
-            ("cong_no.html", "GET", "/cong-no-sinh-vien.html", None),
-            ("tien_do.html", "GET", "/lich-theo-tien-do.html", None),
-            ("phieu_thu.html", "GET", "/phieu-thu-tong-hop.html", None),
-        ) + tuple(
-            (f"lich_tuan_{t}.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan",
-             {"pNgayHienTai": (datetime.now(VN_TZ) - timedelta(weeks=t)).strftime("%d/%m/%Y"), "pLoaiLich": "1"})
-            for t in (1, 2, 3, 5, 8)
+            ("tiendo_15_0.html", "POST", "/SinhVien/GetDanhSachLichTheoTienDo", {"pIdDot": "15", "pLoaiLich": "0"}),
+            ("tiendo_16_0.html", "POST", "/SinhVien/GetDanhSachLichTheoTienDo", {"pIdDot": "16", "pLoaiLich": "0"}),
+            ("tiendo_15_2.html", "POST", "/SinhVien/GetDanhSachLichTheoTienDo", {"pIdDot": "15", "pLoaiLich": "2"}),
+            ("congno_all.html", "POST", "/SinhVien/GetDanhSachCongNoSinhVien", {"pIdDot": "", "pLoaiCongNo": "NaN", "k": ""}),
+            ("congno_15.html", "POST", "/SinhVien/GetDanhSachCongNoSinhVien", {"pIdDot": "15", "pLoaiCongNo": "NaN", "k": ""}),
+            ("tuan_nay_0.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan", {"pNgayHienTai": ngay_ms, "pLoaiLich": "0"}),
+            ("tuan_3truoc_0.html", "POST", "/SinhVien/GetDanhSachLichTheoTuan", {"pNgayHienTai": tuan_truoc, "pLoaiLich": "0"}),
+            ("camthi_0.html", "POST", "/SinhVien/GetDsCamThi", {"pNgayHienTai": ngay_ms, "pLoaiLich": "0"}),
         ):
             try:
                 rr = self._goi(method, LOGIN_NEW_URL + duong, data=data,
