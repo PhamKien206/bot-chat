@@ -383,6 +383,13 @@ class TluApi:
             log(f"   ↳ [login mới] input: {inp[:200]}")
         for sc in re.findall(r'<script[^>]*src=["\']([^"\']+)', r.text, re.I):
             log(f"   ↳ [login mới] script: {sc}")
+        for img in re.findall(r"<img[^>]*>", r.text, re.I):
+            if "aptcha" in img:
+                log(f"   ↳ [login mới] img: {img[:250]}")
+        for sc in re.findall(r"<script(?![^>]*src)[^>]*>(.*?)</script>", r.text, re.I | re.S):
+            for dong in sc.splitlines():
+                if re.search(r"aptcha|Password|GetPrivateKey|encrypt|pbkdf2|PBKDF2|AES", dong):
+                    log(f"   ↳ [login mới] js: {dong.strip()[:250]}")
         token = m.group(1) if m else ""
         if not token:
             token = self.s.cookies.get("__RequestVerificationToken") or ""
@@ -436,6 +443,7 @@ class TluApi:
         log(f"✅ [login mới] Đã lấy key server (độ dài {len(key_server)})")
 
         captcha_bytes = self._lay_captcha()
+        log(f"   ↳ [login mới] captcha b64: {_b64.b64encode(captcha_bytes).decode()}")
         log("✅ [login mới] Đã tải ảnh captcha")
 
         captcha_text = self._giai_captcha(captcha_bytes)
