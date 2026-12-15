@@ -83,6 +83,7 @@ RETURN_URL_MAC_DINH = os.environ.get("TLU_RETURN_URL", "/")
 UA_TRINH_DUYET = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 SO_LAN_THU_CAPTCHA = int(os.environ.get("TLU_SO_LAN_THU_CAPTCHA", "8"))
+DO_DAI_CAPTCHA = 4
 
 try:
     import base64 as _b64
@@ -472,8 +473,13 @@ class TluApi:
             self.s.cookies.clear()
             token_csrf = self._lay_request_verification_token()
             key_server = self._lay_key_server()
-            captcha_bytes = self._lay_captcha()
-            captcha_text = self._giai_captcha(captcha_bytes)
+            # Captcha của trường luôn 4 ký tự: model đọc ra độ dài khác thì xin ảnh mới, không gửi bừa
+            # (mỗi lần gửi sai đều tính là 1 lần đăng nhập thất bại).
+            for _ in range(6):
+                captcha_bytes = self._lay_captcha()
+                captcha_text = self._giai_captcha(captcha_bytes)
+                if len(captcha_text) == DO_DAI_CAPTCHA:
+                    break
             password_enc = ma_hoa_mat_khau(self.password, key_server)
 
             form_data = {

@@ -159,14 +159,28 @@ class SynthDataset(IterableDataset):
 
 
 class RealDataset(Dataset):
-    def __init__(self, paths):
+    def __init__(self, paths, augment=False):
         self.paths = list(paths)
+        self.augment = augment
 
     def __len__(self):
         return len(self.paths)
 
     def __getitem__(self, i):
-        return torch.from_numpy(load_image(self.paths[i])), label_from_path(self.paths[i])
+        path = self.paths[i]
+        if not self.augment:
+            return torch.from_numpy(load_image(path)), label_from_path(path)
+        # Tăng cường nhẹ cho ảnh thật (ít ảnh -> dễ học thuộc): dịch, co giãn, đổi sáng.
+        with Image.open(path) as img:
+            img = img.convert("RGB")
+            w, h = img.size
+            dx, dy = random.randint(-4, 4), random.randint(-2, 2)
+            sx, sy = random.uniform(0.92, 1.08), random.uniform(0.92, 1.08)
+            img = img.transform((w, h), Image.Transform.AFFINE, (1 / sx, 0, -dx, 0, 1 / sy, -dy),
+                                resample=Image.Resampling.BILINEAR, fillcolor=(245, 245, 245))
+            arr = _prepare_image(img)
+        arr = np.clip(arr * random.uniform(0.85, 1.15) + random.uniform(-0.06, 0.06), 0, 1).astype(np.float32)
+        return torch.from_numpy(arr), label_from_path(path)
 
 
 def collate(batch):
@@ -204,7 +218,7 @@ def train(args, device):
                        collate_fn=collate, persistent_workers=args.workers > 0)
     synth_it = iter(synth)
     real_paths = collect_image_paths(args.real) if args.real else []
-    real_it = (_vong_lap(DataLoader(RealDataset(real_paths), batch_size=min(32, len(real_paths)),
+    real_it = (_vong_lap(DataLoader(RealDataset(real_paths, augment=True), batch_size=min(32, len(real_paths)),
                                     shuffle=True, collate_fn=collate)) if real_paths else None)
     print(f"Ảnh thật dùng để train: {len(real_paths)}")
 
@@ -216,7 +230,7 @@ def train(args, device):
     best = -1.0
     for step in range(1, args.steps + 1):
         model.train()
-        if real_it is not None and step % 4 == 0:
+        if real_it is not None and step % args.real_every == 0:
             xs, tg, ln, _ = next(real_it)
         else:
             xs, tg, ln, _ = next(synth_it)
@@ -255,6 +269,7 @@ def main():
     t.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     t.add_argument("--real", help="Thư mục ảnh thật đã gán nhãn để train cùng")
     t.add_argument("--test", help="Thư mục ảnh thật đã gán nhãn để chấm điểm")
+    t.add_argument("--real-every", type=int, default=3, help="Cứ N bước thì 1 bước dùng ảnh thật")
     t.add_argument("--eval-every", type=int, default=1000)
     t.add_argument("--weights", default="captcha_model.pt")
     t.add_argument("--resume", action="store_true")
