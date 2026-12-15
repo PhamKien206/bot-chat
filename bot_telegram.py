@@ -471,6 +471,16 @@ class TluApi:
         except ValueError:
             js = {}
 
+        # Chẩn đoán: in phản hồi nhưng che giá trị token/khóa.
+        if isinstance(js, dict) and js:
+            tom_tat = {k: (v if not re.search(r"token|key|pass", k, re.I) else "***")
+                       for k, v in js.items()}
+            log(f"   ↳ [login mới] HTTP {r.status_code} JSON: {ngan_gon(json.dumps(tom_tat, ensure_ascii=False))}")
+        else:
+            log(f"   ↳ [login mới] HTTP {r.status_code} {r.headers.get('Content-Type', '')} | "
+                f"url cuối={r.url} | {' '.join(r.text.split())[:200]}")
+        log(f"   ↳ [login mới] cookie: {sorted({c.name + '@' + c.domain for c in self.s.cookies})}")
+
         if isinstance(js, dict):
             ok = js.get("success", js.get("Success", js.get("isSuccess")))
             if ok is False or js.get("error") or js.get("Error"):
