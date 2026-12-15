@@ -468,6 +468,7 @@ class TluApi:
 
         # Captcha đoán sai thì server chỉ báo "Mã bảo vệ không hợp lệ" (chưa kiểm tra mật khẩu),
         # nên thử lại với captcha mới. Sai mật khẩu thì dừng ngay để tránh bị khoá tài khoản.
+        so_lan_tu_choi = 0
         for lan in range(1, SO_LAN_THU_CAPTCHA + 1):
             # Mỗi lần thử dùng phiên mới: sau 1 lần sai captcha, phiên cũ không đăng nhập được nữa.
             self.s.cookies.clear()
@@ -508,6 +509,11 @@ class TluApi:
             canh_bao = self._canh_bao_flash()
             if canh_bao and re.search(r"mã bảo vệ|captcha", canh_bao, re.I):
                 log(f"⚠️ [login mới] Lần {lan}/{SO_LAN_THU_CAPTCHA}: captcha {captcha_text!r} sai, thử lại.")
+                continue
+            if canh_bao and re.search(r"không thành công", canh_bao, re.I) and so_lan_tu_choi < 1:
+                # Server đôi khi báo vậy dù mật khẩu đúng (đã gặp khi chạy thử): cho thử lại đúng 1 lần.
+                so_lan_tu_choi += 1
+                log(f"⚠️ [login mới] Lần {lan}/{SO_LAN_THU_CAPTCHA}: server báo '{canh_bao}', thử lại 1 lần.")
                 continue
             if canh_bao:
                 raise LoiDangNhap(f"Server báo lỗi: {canh_bao}")
