@@ -34,6 +34,7 @@ Biến môi trường cần có:
 Tùy chọn:
     BOT_STATE_DIR   thư mục lưu trạng thái giữa các lần chạy (mặc định .bot_state)
     TLU_BASE_URL    đổi địa chỉ web (dùng khi test)
+    TLU_LOGIN_URL   đổi địa chỉ đăng nhập (mặc định = TLU_BASE_URL)
 """
 
 import io
@@ -43,10 +44,10 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 
@@ -57,9 +58,12 @@ import requests
 
 BASE_URL = os.environ.get("TLU_BASE_URL", "https://sinhvien1.tlu.edu.vn").rstrip("/")
 API = f"{BASE_URL}/education"
+# Địa chỉ đăng nhập tách riêng (vd: TLU_LOGIN_URL=https://sv.tlu.edu.vn). Lưu ý: sv.tlu.edu.vn
+# đăng nhập bằng form + mã captcha, KHÔNG có API /education/oauth/token (trả 404).
+LOGIN_URL = os.environ.get("TLU_LOGIN_URL", BASE_URL).rstrip("/")
 
 # Lấy từ tab Network (F12) của trang web trường.
-API_DANG_NHAP = f"{API}/oauth/token"
+API_DANG_NHAP = f"{LOGIN_URL}/education/oauth/token"
 API_HOC_KY = f"{API}/api/semester/semester_info"
 API_LICH_HOC = f"{API}/api/StudentCourseSubject/studentLoginUser/{{hk}}"
 API_DS_HOC_KY = f"{API}/api/semester/1/100"
@@ -73,7 +77,10 @@ API_TONG_KET = f"{API}/api/studentsummarymark/getbystudent"                     
 # không phải thông tin bí mật của bạn.
 OAUTH_CLIENT = {"client_id": "education_client", "client_secret": "password"}
 
-VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+try:
+    VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+except ZoneInfoNotFoundError:
+    VN_TZ = timezone(timedelta(hours=7))
 TIMEOUT_API = 30            # giây
 MAX_RETRY_API = 5           # web trường hay lỗi 502/timeout vài chục giây -> thử lại lâu hơn
 MAX_RETRY_TELEGRAM = 3
@@ -212,8 +219,10 @@ def tao_ca_bundle(host, port=443):
     chuoi = _xac_minh_chuoi(host, la, them, goc)
     trung_gian = chuoi[1:-1]               # bỏ chứng chỉ lá và chứng chỉ gốc (đã có sẵn)
 
+    # Mỗi máy chủ (sinhvien1, sv...) lưu chứng chỉ trung gian riêng, rồi ghép tất cả vào 1 bộ.
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    CA_BUNDLE.write_bytes(goc + b"\n" + b"".join(c.public_bytes(Encoding.PEM) for c in trung_gian))
+    (STATE_DIR / f"ca_them_{host}.pem").write_bytes(b"".join(c.public_bytes(Encoding.PEM) for c in trung_gian))
+    CA_BUNDLE.write_bytes(goc + b"\n" + b"".join(p.read_bytes() for p in sorted(STATE_DIR.glob("ca_them_*.pem"))))
     log(f"🔐 Đã xác minh và bổ sung {len(trung_gian)} chứng chỉ trung gian cho {host}")
     return str(CA_BUNDLE)
 
@@ -245,16 +254,16 @@ class TluApi:
         self.password = password
         self.s = requests.Session()
         self.s.headers["Accept"] = "application/json"
-        self._da_sua_ssl = False
+        self._da_sua_ssl = set()           # các máy chủ đã bổ sung chứng chỉ trong lần chạy này
         if CA_BUNDLE.exists():             # bộ chứng chỉ đã bổ sung từ lần chạy trước
             self.s.verify = str(CA_BUNDLE)
 
-    def _sua_ssl(self):
-        """Gặp lỗi chứng chỉ: bổ sung chứng chỉ trung gian (chỉ làm 1 lần mỗi lần chạy)."""
-        if self._da_sua_ssl:
+    def _sua_ssl(self, url):
+        """Gặp lỗi chứng chỉ: bổ sung chứng chỉ trung gian (mỗi máy chủ 1 lần mỗi lần chạy)."""
+        u = urlparse(url)
+        if u.hostname in self._da_sua_ssl:
             return False
-        self._da_sua_ssl = True
-        u = urlparse(BASE_URL)
+        self._da_sua_ssl.add(u.hostname)
         try:
             self.s.verify = tao_ca_bundle(u.hostname, u.port or 443)
             self.s.close()                 # bỏ kết nối cũ để chắc chắn dùng bộ chứng chỉ mới
@@ -281,7 +290,7 @@ class TluApi:
                 log(f"   ↳ {r.request.method} {url} | server={r.headers.get('Server', '?')} | {than}")
             except requests.exceptions.SSLError as e:
                 loi = e
-                if self._sua_ssl():
+                if self._sua_ssl(url):
                     i -= 1                 # thử lại ngay, không tính là 1 lần lỗi
                     continue
             except requests.RequestException as e:
@@ -1196,6 +1205,18 @@ class Telegram:
         except requests.RequestException as e:
             log(f"⚠️ Không đặt được menu lệnh: {self._an_token(e)}")
 
+    def tai_anh(self, file_id):
+        """Tải bytes ảnh từ Telegram theo file_id."""
+        r = self.session.get(f"{self.base}/getFile", params={"file_id": file_id}, timeout=30)
+        r.raise_for_status()
+        file_path = (r.json().get("result") or {}).get("file_path")
+        if not file_path:
+            raise RuntimeError("Telegram không trả về đường dẫn file.")
+        base_root, bot_seg = self.base.rsplit("/bot", 1)
+        rf = self.session.get(f"{base_root}/file/bot{bot_seg}/{file_path}", timeout=30)
+        rf.raise_for_status()
+        return rf.content
+
 
 # =========================================================
 # NGHE LỆNH TỪ TELEGRAM (/tracuudiem ...)
@@ -1206,9 +1227,61 @@ MENU_LENH = {
     "tracuudiem": "Xem điểm các môn và GPA",
     "lichthi": "Xem lịch thi sắp tới",
     "hocphi": "Xem học phí còn phải đóng",
+    "captcha": "Nhận diện ký tự trong ảnh (gửi ảnh kèm /captcha)",
     "help": "Các lệnh của bot",
 }
 CHO_TOI_DA = 50             # giây cho mỗi lần long polling
+CAPTCHA_WEIGHTS = os.environ.get(
+    "CAPTCHA_WEIGHTS", str(Path(__file__).resolve().parent / "captcha_model.pt")
+)
+_CAPTCHA_CACHE = {}
+
+
+def _tai_model_captcha(weights_path=None):
+    """Nạp (và cache) model nhận diện ảnh từ captcha_model.py."""
+    try:
+        import torch
+        import captcha_model
+    except ImportError as e:
+        raise RuntimeError(f"Thiếu thư viện cho tính năng /captcha: {e}") from e
+
+    duong_dan = str(weights_path or CAPTCHA_WEIGHTS)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    key = (duong_dan, device)
+    if key not in _CAPTCHA_CACHE:
+        model = captcha_model.load_weights(captcha_model.CaptchaModel(), duong_dan, device=device)
+        _CAPTCHA_CACHE[key] = (captcha_model, model, device)
+    return _CAPTCHA_CACHE[key]
+
+
+def nhan_dien_anh_captcha(raw_bytes=None, image_path=None, weights_path=None):
+    """Nhận diện ký tự từ bytes ảnh hoặc đường dẫn file."""
+    mod, model, device = _tai_model_captcha(weights_path)
+    if raw_bytes is not None:
+        return mod.predict_captcha_bytes(raw_bytes, model, device=device)
+    if image_path is not None:
+        return mod.predict_captcha(image_path, model, device=device)
+    raise ValueError("Cần truyền raw_bytes hoặc image_path.")
+
+
+def _lay_file_id_anh(msg):
+    """Lấy file_id ảnh từ photo hoặc document ảnh trong tin nhắn Telegram."""
+    photos = msg.get("photo") or []
+    if photos:
+        return photos[-1].get("file_id")
+    doc = msg.get("document") or {}
+    if (doc.get("mime_type") or "").startswith("image/"):
+        return doc.get("file_id")
+    return None
+
+
+def _xu_ly_anh_captcha(tg, file_id):
+    try:
+        raw = tg.tai_anh(file_id)
+        text, conf = nhan_dien_anh_captcha(raw_bytes=raw)
+        tg.tin(f"🔍 Kết quả dự đoán: {text or '(trống)'}\n📊 Độ tin cậy thấp nhất: {conf:.1%}")
+    except Exception as e:
+        tg.tin(f"❌ Không nhận diện được ảnh: {tg._an_token(e)}")   # lỗi tải ảnh có URL chứa token
 
 
 def tra_cuu_diem(tg, msv, password):
@@ -1304,6 +1377,8 @@ def xu_ly_lenh(tg, lenh, msv, password):
         # Chạy đúng như tin buổi sáng (gửi cả khi hôm nay đã báo). Worker thì gọi thẳng run_bot.yml
         # để trạng thái (lịch thi đã báo, ngày đã báo...) được lưu lại.
         main(["auto", "homnay"])
+    elif lenh == "captcha":
+        tg.tin("📷 Hãy gửi ảnh (hoặc ảnh kèm chú thích /captcha) để tôi nhận diện thử.")
     else:   # /start, /help và lệnh lạ
         tg.tin("🤖 Các lệnh:\n" + "\n".join(f"/{k} - {v}" for k, v in MENU_LENH.items()))
 
@@ -1318,6 +1393,7 @@ def nghe_lenh(tg, msv, password, so_giay=None):
     tg.dat_menu_lenh(MENU_LENH)
     het_gio = None if so_giay is None else time.monotonic() + so_giay
     offset = None
+    cho_anh_captcha = False
     log("👂 Đang nghe lệnh" + (f" trong {so_giay}s" if so_giay is not None else " (Ctrl+C để dừng)"))
     while True:
         con_lai = CHO_TOI_DA if het_gio is None else int(het_gio - time.monotonic())
@@ -1332,9 +1408,16 @@ def nghe_lenh(tg, msv, password, so_giay=None):
             if str((msg.get("chat") or {}).get("id")) != str(tg.chat_id):
                 log("🚫 Bỏ qua tin nhắn từ chat lạ")
                 continue
-            chu = (msg.get("text") or "").strip()
+            chu = (msg.get("text") or msg.get("caption") or "").strip()
+            file_id = _lay_file_id_anh(msg)
+            if file_id and (cho_anh_captcha or chu.lower().startswith("/captcha")):
+                cho_anh_captcha = False
+                _xu_ly_anh_captcha(tg, file_id)
+                continue
             if chu.startswith("/"):
-                lenh.append(chu.split()[0][1:].split("@")[0].lower())   # "/tracuudiem@TenBot" -> "tracuudiem"
+                ten = chu.split()[0][1:].split("@")[0].lower()   # "/tracuudiem@TenBot" -> "tracuudiem"
+                cho_anh_captcha = (ten == "captcha")
+                lenh.append(ten)
         for ten in dict.fromkeys(lenh):      # bấm 1 lệnh nhiều lần lúc bot tắt -> chỉ trả lời 1 lần
             xu_ly_lenh(tg, ten, msv, password)
         if het_gio is not None and time.monotonic() >= het_gio:
@@ -1380,11 +1463,29 @@ def chay_lenh_ngay(argv):
     return 0
 
 
+def chay_thu_captcha(argv):
+    """python bot_telegram.py captcha <duong_dan_anh> [duong_dan_weights]"""
+    if not argv:
+        log("❌ Cách dùng: python bot_telegram.py captcha <duong_dan_anh> [duong_dan_weights]")
+        return 1
+    image_path = argv[0]
+    weights_path = argv[1] if len(argv) > 1 else None
+    try:
+        text, conf = nhan_dien_anh_captcha(image_path=image_path, weights_path=weights_path)
+    except Exception as e:
+        log(f"❌ Lỗi nhận diện ảnh: {ngan_gon(e)}")
+        return 1
+    log(f"🔍 Kết quả: {text or '(trống)'} (độ tin cậy thấp nhất: {conf:.1%})")
+    return 0
+
+
 def main(argv):
     if argv and argv[0] == "lenh":
         return chay_nghe_lenh(argv[1:])
     if argv and argv[0] == "chay":
         return chay_lenh_ngay(argv[1:])
+    if argv and argv[0] == "captcha":
+        return chay_thu_captcha(argv[1:])
     yeu_cau = argv[0] if argv else "auto"
     ngay_bao = argv[1] if len(argv) > 1 else "auto"
     # "ngay" = NGÀY ĐƯỢC BÁO: chạy buổi tối thì báo trước lịch ngày mai, chạy buổi sáng thì báo hôm nay.
