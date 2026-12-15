@@ -421,6 +421,35 @@ class TluApi:
         except Exception:
             pass
 
+    def _xac_nhan_phien(self, r):
+        """Tài khoản đang đăng nhập nơi khác -> server trả PendingKey; xác nhận "Đồng ý" như trên web."""
+        pending = None
+        try:
+            js = r.json()
+            if isinstance(js, dict) and js.get("RequirePortalSessionConfirmation"):
+                pending = js.get("PendingKey")
+        except ValueError:
+            m = re.search(r'initialPendingKey\s*=\s*["\']([^"\']+)["\']', r.text)
+            pending = m.group(1) if m else None
+        if not pending:
+            return None
+        m = re.search(r'name=["\']__RequestVerificationToken["\'][^>]*value=["\']([^"\']+)["\']', r.text)
+        token = m.group(1) if m else self.s.cookies.get("__RequestVerificationToken", "")
+        rr = self._goi("POST", f"{LOGIN_NEW_URL}/SinhVien/ConfirmPortalSession",
+                       data={"__RequestVerificationToken": token, "pendingKey": pending},
+                       headers={"Accept": "application/json, */*", "X-Requested-With": "XMLHttpRequest",
+                                "Referer": API_DANG_NHAP_MOI, "Origin": LOGIN_NEW_URL})
+        rr.raise_for_status()
+        try:
+            kq = rr.json()
+        except ValueError:
+            raise RuntimeError(f"Xác nhận phiên đăng nhập trả về không phải JSON (HTTP {rr.status_code}).")
+        if not (isinstance(kq, dict) and kq.get("Success")):
+            raise RuntimeError(f"Xác nhận phiên đăng nhập thất bại: {kq.get('Message') if isinstance(kq, dict) else kq}")
+        log("✅ [login mới] Đã xác nhận đăng nhập (tài khoản đang mở ở nơi khác).")
+        url = kq.get("RedirectUrl") or "/"
+        return self._goi("GET", url if url.startswith("http") else LOGIN_NEW_URL + url)
+
     def _dang_nhap_moi(self):
         if not CO_CRYPTO:
             raise RuntimeError("Thiếu thư viện cryptography. Cài: pip install cryptography")
@@ -476,6 +505,7 @@ class TluApi:
                 raise LoiDangNhap(f"Server báo lỗi: {canh_bao}")
             log(f"✅ [login mới] Captcha {captcha_text!r} được chấp nhận (lần {lan}).")
             self._luu_captcha(captcha_bytes, captcha_text)
+            r = self._xac_nhan_phien(r) or r
             break
         else:
             raise RuntimeError(f"Đoán sai captcha {SO_LAN_THU_CAPTCHA} lần liên tiếp.")
