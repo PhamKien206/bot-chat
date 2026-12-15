@@ -31,7 +31,7 @@ def _glyph(ch, rng):
     ImageDraw.Draw(g).text((2 - l, 2 - t), ch, font=f, fill=255)
     # ép hẹp + kéo cao như mẫu thật
     sx = rng.uniform(0.5, 0.8)
-    th = rng.randint(20, 29)
+    th = rng.randint(22, 31)
     g = g.resize((max(4, int(g.width * th / g.height * sx)), th), Image.BILINEAR)
     if rng.random() < 0.4:
         g = g.rotate(rng.uniform(-8, 8), resample=Image.BILINEAR, expand=True)
@@ -40,7 +40,7 @@ def _glyph(ch, rng):
 
 def make(text=None, rng=random):
     if text is None:
-        n = rng.choices([3, 4, 5, 6], [1, 6, 4, 2])[0]
+        n = rng.choices([4, 5], [9, 1])[0]
         text = "".join(rng.choice(CHARSET) for _ in range(n))
     bgv = rng.randint(235, 255)
     img = Image.new("RGB", (W, H), (bgv, bgv, bgv))
@@ -63,14 +63,14 @@ def make(text=None, rng=random):
         img.paste(Image.new("RGB", g.size, col), (int(x), y), g)
         x += g.width + gaps[i + 1]
     # đường nhiễu xanh đậm
-    for _ in range(rng.randint(3, 8)):
-        c = (rng.randint(0, 40), rng.randint(0, 40), rng.randint(80, 200))
-        x1, y1 = rng.randint(-20, W), rng.randint(0, H)
-        ang_len = rng.randint(20, 110)
-        x2, y2 = x1 + ang_len, y1 + rng.randint(-25, 25)
-        d.line((x1, y1, x2, y2), fill=c, width=1)
+    for _ in range(rng.randint(4, 11)):
+        c = (rng.randint(0, 50), rng.randint(0, 50), rng.randint(100, 220))
+        x1, y1 = rng.randint(-30, W - 20), rng.randint(0, H)
+        ang_len = rng.randint(30, 130)
+        x2, y2 = x1 + ang_len, y1 + rng.randint(-30, 30)
+        d.line((x1, y1, x2, y2), fill=c, width=rng.choice([1, 1, 1, 2]))
     # chấm nhiễu
-    for _ in range(rng.randint(40, 160)):
+    for _ in range(rng.randint(80, 220)):
         c = (rng.randint(0, 40), rng.randint(0, 40), rng.randint(80, 200))
         px, py = rng.randint(0, W - 1), rng.randint(0, H - 1)
         if rng.random() < 0.3:
