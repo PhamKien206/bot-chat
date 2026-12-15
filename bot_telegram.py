@@ -560,6 +560,31 @@ class TluApi:
                 log(f"DIAG {ten} script {sc}")
 
         cau_truc("dashboard", r.text)
+        for m in re.finditer(r'href=["\']([^"\']*(cong-no|hoc-phi|lich-thi|thanh-toan|phieu-thu)[^"\']*)', r.text, re.I):
+            log(f"DIAG link học phí/thi: {m.group(1)}")
+        for trang in ("/lich-theo-tuan.html?pLoaiLich=1", "/lich-theo-tuan.html?pLoaiLich=2",
+                      "/ket-qua-hoc-tap.html", "/tra-cuu-cong-no.html", "/sinh-vien/tra-cuu-cong-no.html"):
+            try:
+                rr = self._goi("GET", LOGIN_NEW_URL + trang)
+            except Exception as e:
+                log(f"DIAG {trang} lỗi {ngan_gon(e)}")
+                continue
+            log(f"DIAG ==== {trang} -> {rr.status_code} url={rr.url} len={len(rr.text)}")
+            if rr.status_code != 200 or "dang-nhap" in rr.url:
+                continue
+            for u in sorted(set(re.findall(r'(?:url|read|Read|action)\s*[:=(]\s*["\']([^"\']+)["\']', rr.text))):
+                log(f"DIAG   url {u}")
+            for u in sorted(set(re.findall(r'["\'](/[A-Za-z]+/[A-Za-z_]+[^"\']*)["\']', rr.text))):
+                if not re.search(r"\.(js|css|png|jpg)", u):
+                    log(f"DIAG   path {u[:120]}")
+            for f in re.findall(r"<(?:form|select)[^>]*>", rr.text, re.I):
+                log(f"DIAG   tag {f[:160]}")
+            ths = [" ".join(re.sub(r"<[^>]+>", " ", t).split()) for t in re.findall(r"<th[^>]*>(.*?)</th>", rr.text, re.S | re.I)]
+            if ths:
+                log(f"DIAG   th {ths[:40]}")
+            for t in sorted(set(re.findall(r'(?:title|field)\s*:\s*["\']([^"\']{1,40})["\']', rr.text))):
+                log(f"DIAG   field/title {t}")
+            log(f"DIAG   số <table>: {len(re.findall(r'<table', rr.text, re.I))}, số <tr>: {len(re.findall(r'<tr', rr.text, re.I))}")
         for m in re.finditer(r"initialPendingKey\s*=", r.text):
             log(f"DIAG pending decl: {' '.join(r.text[m.start(): m.end() + 60].split())[:30]}…")
         self._dashboard_html = r.text
